@@ -1,0 +1,108 @@
+# Values for the mz-preflight chart. Copy this file, fill in what applies and
+# leave the rest: a blank is reported as missing or not checked.
+# Credentials do not go here. They go in a Kubernetes Secret, see the README.
+
+image:
+  registry: ""                  # your registry, if you mirrored the image
+  repository: materialize/mz-preflight
+imagePullSecrets: []
+
+config:
+  mode: production              # or evaluation
+  inputs:
+    materializeVersion: ""        # for example v26.56.0
+    environmentId: ""             # UUID, only if the license key does not carry one
+    providerType: ""              # generic for on-prem
+    region: ""                    # any name for the site, for example dc1
+    operatorNamespace: ""
+    instanceNamespace: ""
+    registry: ""                  # for example registry.example.com/materialize; empty means docker.io/materialize
+    registryIsPrivate: ""         # yes or no: does pulling need a pull secret?
+    imagePullSecrets: []          # names of pull secrets in the namespace the checker runs in
+    images: []                    # full image list to pull; empty means the standard list for the version
+    extraImages: []               # more images to pull, for example your cert-manager mirror
+    nodeSelector: {}              # labels of the nodes Materialize will run on
+    tolerations: []               # Kubernetes tolerations for those nodes
+    dedicatedNodes: ""            # yes or no: are the Materialize nodes tainted or dedicated?
+    swap: ""                      # on or off
+    certificateIssuer:
+      kind: ""                    # Issuer or ClusterIssuer
+      name: ""
+    tlsSecret: ""                 # name of an existing TLS secret, instead of an issuer
+    v1CRD: ""                     # yes or no: will the v1 custom resource be installed?
+    privateCertificates: ""       # yes or no: is any certificate signed by a private CA?
+    hostnames:
+      sql: ""
+      console: ""
+    externalUsers: ""             # yes or no: do users connect from outside the cluster?
+    loadBalancer:
+      type: ""                    # for example MetalLB, F5, ingress-nginx
+      addressRange: ""
+    authenticatorKind: ""         # None, Password, Sasl or Oidc
+    rolloutMethod: ""             # zero-downtime or downtime-accepted
+    expectedStoredDataGiB: 0
+    plannedObjects: 0             # materialized views + sources + sinks + tables
+    plannedClusters: []           # - {name: prod, size: 200cc, replicas: 2}
+    sourcesAndSinks: []           # - {name: orders, type: postgres, host: db.example.com, port: 5432}
+    noSourcesOrSinks: false       # set true if there are none to check yet
+    installer:                    # the identity that will run the real install, if not the one running this tool
+      user: ""
+      groups: []
+
+  # ---------------------------------------------------------------------------
+  # Answers a tool cannot measure. Leave blank if unknown: a blank answer is
+  # reported as "not checked", never as a pass.
+  # ---------------------------------------------------------------------------
+  answers:
+    database:
+      provisionedIOPS: 0
+      storageShared: ""           # yes or no: is the disk shared with other workloads?
+      vcpu: 0
+      memoryGiB: 0
+      diskGiB: 0
+      dedicated: ""               # yes or no: used only by Materialize?
+      highAvailability: ""        # automatic-tested, standby-untested or none
+      backupMethod: ""            # point-in-time, hourly-dump or none
+      backupRetentionDays: 0
+      restoreTested: ""           # yes or no
+    objectStorage:
+      product: ""
+      version: ""
+      approval: ""                # approved, evaluation-only or not-reviewed (by Materialize)
+      redundancy: ""              # multi-node or single
+      freeCapacityGiB: 0
+      sameSite: ""                # yes or no: same site as the cluster?
+    kubernetes:
+      versionVendorSupported: ""  # yes or no
+      runsOtherWorkloads: ""      # yes or no: does it already run other production workloads?
+      installerCanInstall: ""     # yes or no: only used when the installer's rights cannot be read
+      helmVersion: ""             # helm version on the install machine, for example 3.19.0
+      separatePhysicalHosts: ""   # yes or no
+      machineType: ""             # bare-metal, vm-full-reservation or vm-overcommitted
+      swapDisk: ""                # nvme, ssd, network or hdd: what is really underneath
+    network:
+      sameSiteNodes: ""           # yes or no: are all nodes in one site?
+      disconnected: ""            # yes or no: is this site cut off from the internet?
+      chartsAndImagesMirrored: "" # yes or no
+      telemetryDisabled: ""       # yes or no
+      userAccess: ""              # load-balancer, ingress, port-forward or none
+    people:
+      owners:                     # a named person for each layer, plus a backup
+        kubernetes: {name: "", backup: ""}
+        database: {name: "", backup: ""}
+        objectStorage: {name: "", backup: ""}
+        network: {name: "", backup: ""}
+      experience: ""              # own-production, vendor-covered or none
+      vendorSupport: ""           # active, community or pending
+      installCallAccess: ""       # on-call, within-15-minutes or unavailable
+      installMachineTested: ""    # yes or no: kubectl, helm and git tested against the cluster
+      monitoring: ""              # full, partial or none
+      supportBundle: ""           # allowed, needs-approval or not-allowed
+      secretSharing: ""           # agreed or chat-or-email
+
+  # To change how something is rated, for example:
+  # checks:
+  #   DB-1:
+  #     thresholds: {p99PassMs: 30}
+  #   SW-7:
+  #     required: false

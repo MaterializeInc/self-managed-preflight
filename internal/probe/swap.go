@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math"
 	mrand "math/rand/v2"
 	"os"
 	"path/filepath"
@@ -42,7 +43,7 @@ func RunSwap(ctx context.Context, run config.SwapRun, dir string) SwapResult {
 	if run.Method == "path" {
 		err = r.scratchFile(ctx, run, dir)
 	} else {
-		err = r.swapMemory(ctx, run, "/sys/fs/cgroup/memory.swap.max")
+		err = r.swapMemory(ctx, run, "/sys/fs/cgroup")
 	}
 	if err != nil {
 		r.Error = err.Error()
@@ -67,39 +68,56 @@ func swapActivity() (in, out uint64, err error) {
 	return in, out, nil
 }
 
-func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, limitFile string) error {
-	size := int64(run.SizeMiB) * mib
-	switch lim := readText(limitFile); lim {
-	case "0":
-		r.Skipped = "this pod is not allowed to use swap"
-		return nil
-	case "":
+// swapMemory uses more memory than the pod's limit allows, so that the kernel
+// has to keep part of it in swap, and touches it at random. Only touches that
+// really waited for the disk are counted: a page that was written out can
+// still sit in memory, and reading that one back costs nothing.
+func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, cgroup string) error {
+	limit := func(name string) (int64, bool) {
+		switch v := readText(filepath.Join(cgroup, name)); v {
+		case "":
+			return 0, false
+		case "max":
+			return math.MaxInt64, true
+		default:
+			n, err := strconv.ParseInt(v, 10, 64)
+			return n, err == nil
+		}
+	}
+	swapMax, ok := limit("memory.swap.max")
+	if !ok {
 		r.Skipped = "the pod's swap limit could not be read"
 		return nil
-	case "max":
-	default:
-		n, err := strconv.ParseInt(lim, 10, 64)
-		if err != nil {
-			return err
-		}
-		size = min(size, n*3/4)
 	}
-	size = size / (4 * mib) * (4 * mib)
-	if size < 64*mib {
+	if swapMax == 0 {
+		r.Skipped = "this pod is not allowed to use swap"
+		return nil
+	}
+	memMax, ok := limit("memory.max")
+	if !ok || memMax > 4<<30 {
+		r.Skipped = "the pod has no suitable memory limit, so it would not swap"
+		return nil
+	}
+	var mi unix.Sysinfo_t
+	if err := unix.Sysinfo(&mi); err != nil {
+		return err
+	}
+	out := min(int64(run.SizeMiB)*mib, swapMax/4*3, int64(mi.Freeswap)*int64(mi.Unit)/2)
+	if out < 64*mib {
 		r.Skipped = "the pod may use too little swap for a meaningful test"
 		return nil
 	}
+	const chunk = mib
+	n := int((memMax + out) / chunk)
 	// A page fault blocks its thread without telling the Go scheduler.
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(run.Concurrency + 4))
-	mem, err := unix.Mmap(-1, 0, int(size), unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
+	mem, err := unix.Mmap(-1, 0, n*chunk, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_PRIVATE|unix.MAP_ANON)
 	if err != nil {
 		return err
 	}
 	defer unix.Munmap(mem)
 	unix.Madvise(mem, unix.MADV_NOHUGEPAGE)
 	unix.Madvise(mem, unix.MADV_RANDOM)
-	const chunk = mib
-	n := int(size / chunk)
 	_, outBefore, err := swapActivity()
 	if err != nil {
 		return err
@@ -110,13 +128,16 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, limitFi
 		if err := pageOut(b); err != nil {
 			return fmt.Errorf("asking the kernel to swap memory out: %w", err)
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
-	if _, out, _ := swapActivity(); out-outBefore < uint64(size/page/2) {
+	if _, o, _ := swapActivity(); o-outBefore < uint64(out/page/2) {
 		r.Skipped = "the kernel did not move the test memory to swap"
 		return nil
 	}
 	h := &stats.Hist{}
-	var pages atomic.Uint64
+	var waits atomic.Uint64
 	var firstErr atomic.Value
 	free := make(chan int, n)
 	for _, i := range mrand.Perm(n) {
@@ -130,6 +151,13 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, limitFi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			faults := func() int64 {
+				var u unix.Rusage
+				unix.Getrusage(unix.RUSAGE_THREAD, &u)
+				return u.Majflt
+			}
 			order := make([]int, chunk/page)
 			for ctx.Err() == nil && time.Since(t0) < d {
 				var i int
@@ -144,6 +172,7 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, limitFi
 					order[j] = j
 				}
 				mrand.Shuffle(len(order), func(a, z int) { order[a], order[z] = order[z], order[a] })
+				before := faults()
 				for _, j := range order {
 					if time.Since(t0) >= d {
 						break
@@ -151,8 +180,12 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, limitFi
 					p := (*uint64)(unsafe.Pointer(&b[j*page]))
 					t := time.Now()
 					*p++ // reads the page back in and makes it need writing again
-					h.Add(time.Since(t))
-					pages.Add(1)
+					took := time.Since(t)
+					if now := faults(); now != before {
+						before = now
+						h.Add(took)
+						waits.Add(1)
+					}
 				}
 				if err := pageOut(b); err != nil {
 					firstErr.Store(err)
@@ -165,9 +198,13 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, limitFi
 	secs := time.Since(t0).Seconds()
 	in1, out1, _ := swapActivity()
 	r.Method, r.Seconds, r.Latency = "swap", secs, h.Summary()
-	// Our own pages are a floor and the kernel's counter covers the whole
-	// machine, so take the smaller figure for each direction.
-	mine := float64(pages.Load())
+	// The kernel's counters cover the whole machine and our own count is only
+	// ours, so take the smaller figure for each direction.
+	mine := float64(waits.Load())
+	if mine < 1000 {
+		r.Skipped = "too few of the test's reads had to wait for the swap disk"
+		return nil
+	}
 	r.ReadIOPS = min(mine, float64(in1-in0)) / secs
 	r.IOPS = r.ReadIOPS + min(mine, float64(out1-out0))/secs
 	if e, ok := firstErr.Load().(error); ok {

@@ -45,11 +45,16 @@ func (k *Client) Facts(ctx context.Context) *evaluate.Kube {
 	}
 	if ns, err := k.cs.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{}); err == nil {
 		f.Created = ns.CreationTimestamp.Time
+	} else {
+		f.CreatedErr = err.Error()
 	}
 	for _, n := range []string{k.cfg.Inputs.OperatorNamespace, k.cfg.Inputs.InstanceNamespace} {
 		if n != "" {
 			_, err := k.cs.CoreV1().Namespaces().Get(ctx, n, metav1.GetOptions{})
 			f.Namespaces[n] = err == nil
+			if err != nil && !apierrors.IsNotFound(err) {
+				f.NamespacesErr = err.Error()
+			}
 		}
 	}
 	k.rights(ctx, f)
@@ -57,6 +62,7 @@ func (k *Client) Facts(ctx context.Context) *evaluate.Kube {
 		_, err := k.cs.CoreV1().Secrets(k.cfg.Inputs.InstanceNamespace).Get(ctx, s, metav1.GetOptions{})
 		if f.TLSSecretFound = err == nil; err != nil {
 			f.TLSSecretErr = err.Error()
+			f.CertUnknown = !apierrors.IsNotFound(err)
 		}
 	}
 	return f
@@ -200,7 +206,7 @@ var (
 func (k *Client) Certificate(ctx context.Context, f *evaluate.Kube) {
 	if _, err := k.cs.Discovery().ServerResourcesForGroupVersion("cert-manager.io/v1"); err != nil {
 		if f.CertManagerWhy = "it is not installed"; !apierrors.IsNotFound(err) && !strings.Contains(err.Error(), "could not find") {
-			f.CertManagerWhy = err.Error()
+			f.CertManagerWhy, f.CertUnknown = err.Error(), true
 		}
 		return
 	}
@@ -225,7 +231,7 @@ func (k *Client) Certificate(ctx context.Context, f *evaluate.Kube) {
 		ref["kind"], ref["name"] = in.Kind, in.Name
 	} else {
 		if _, err := k.dyn.Resource(issuerGVR).Namespace(k.Namespace).Create(ctx, obj("Issuer", map[string]any{"selfSigned": map[string]any{}}), metav1.CreateOptions{}); err != nil {
-			f.CertErr = err.Error()
+			f.CertErr, f.CertUnknown = err.Error(), apierrors.IsForbidden(err)
 			return
 		}
 		defer clean(func(c context.Context) error {
@@ -239,7 +245,7 @@ func (k *Client) Certificate(ctx context.Context, f *evaluate.Kube) {
 	}
 	certs := k.dyn.Resource(certGVR).Namespace(k.Namespace)
 	if _, err := certs.Create(ctx, obj("Certificate", map[string]any{"secretName": secret, "dnsNames": []any{host}, "issuerRef": ref}), metav1.CreateOptions{}); err != nil {
-		f.CertErr = err.Error()
+		f.CertErr, f.CertUnknown = err.Error(), apierrors.IsForbidden(err)
 		return
 	}
 	defer clean(func(c context.Context) error {

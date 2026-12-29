@@ -184,8 +184,9 @@ func (k *Client) Swap(ctx context.Context, nodes []evaluate.Node) {
 		if run.Method == "path" {
 			o.hostPath = run.Path
 		} else {
-			// Kubernetes allows swap in proportion to the memory request.
-			o.memRequest, o.memLimit = "1Gi", "2Gi"
+			// Kubernetes allows swap in proportion to the memory request, and
+			// the test has to outgrow the limit before anything is swapped.
+			o.memRequest, o.memLimit = "512Mi", "640Mi"
 		}
 		s := &probe.SwapResult{}
 		if err := k.run(ctx, o, s); err != nil {

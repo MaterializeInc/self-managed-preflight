@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -321,6 +322,8 @@ func (e evaluator) inputs() []res {
 			add(r("IN-10", "Namespaces", missing, "Not both supplied", need, "Set inputs.operatorNamespace and inputs.instanceNamespace."))
 		case f.Kube == nil:
 			add(r("IN-10", "Namespaces", unknown, names+", not looked up: "+f.KubeWhy, need, ""))
+		case f.Kube.NamespacesErr != "":
+			add(r("IN-10", "Namespaces", unknown, names+", could not be looked up: "+f.Kube.NamespacesErr, need, "Give the checker its rights (rbac.create) and run again."))
 		case len(gone) == 0:
 			add(r("IN-10", "Namespaces", pass, names+" exist", need, ""))
 		case canCreate:
@@ -346,6 +349,8 @@ func (e evaluator) inputs() []res {
 			add(r("IN-11", "Node selector and tolerations", missing, "Nodes are dedicated but no selector or toleration is given", need, "Set inputs.nodeSelector and inputs.tolerations."))
 		case f.Kube == nil:
 			add(r("IN-11", "Node selector and tolerations", unknown, "Not tested: "+f.KubeWhy, need, ""))
+		case f.Kube.NodesErr != "":
+			add(r("IN-11", "Node selector and tolerations", unknown, "Not tested: "+f.Kube.NodesErr, need, "Give the checker its rights (rbac.create) and run again."))
 		case ran == 0 || ran < len(f.Nodes):
 			add(r("IN-11", "Node selector and tolerations", fail, fmt.Sprintf("A test pod ran on %d of %d matching nodes", ran, len(f.Nodes)), need, "Check the node labels, the taints and the tolerations."))
 		default:
@@ -831,7 +836,7 @@ func (e evaluator) objectStore() []res {
 			gap(fmt.Sprintf("Old versions are removed after %d days, sooner than database backups need them.", noncur))
 		}
 		if ab == 0 {
-			gap("No rule removes incomplete uploads.")
+			gap("No rule removes incomplete uploads. Some stores, MinIO among them, ignore such a rule and have their own setting for it; if yours does, check that setting and accept this warning.")
 		} else if float64(ab) > abort {
 			gap(fmt.Sprintf("Incomplete uploads are kept for %d days.", ab))
 		}
@@ -901,7 +906,7 @@ func (e evaluator) objectStore() []res {
 		if t.FirstError != "" && len(notes) == 0 {
 			notes = append(notes, "Some calls failed. First error: "+t.FirstError)
 		}
-		if t.Late {
+		if t.Late && len(f.Throughput) > 1 {
 			notes = append(notes, "One node started late, so the total may be a little low.")
 		}
 	}
@@ -1062,7 +1067,7 @@ func (e evaluator) kubernetes() []res {
 		}
 		if k.NodesErr != "" || k.SystemPodsErr != "" || len(k.SystemPods) == 0 {
 			x.Status = worst(x.Status, unknown)
-			x.Notes = append(x.Notes, "Could not see everything: "+strings.TrimSpace(k.NodesErr+" "+k.SystemPodsErr))
+			x.Notes = append(x.Notes, "Could not see everything: "+join("; ", k.NodesErr, k.SystemPodsErr)+".")
 			if len(k.SystemPods) == 0 {
 				x.Notes = append(x.Notes, "No system pods were found. Check checks.K8-2.thresholds.systemNamespaces.")
 			}
@@ -1081,8 +1086,10 @@ func (e evaluator) kubernetes() []res {
 	switch {
 	case a.RunsOtherWorkloads == config.Yes:
 		add(r("K8-3", "Cluster age and use", pass, "Answered: runs other workloads", need, ""))
-	case k == nil || k.Created.IsZero():
+	case k == nil:
 		unk("K8-3", "Cluster age and use", need)
+	case k.Created.IsZero():
+		add(r("K8-3", "Cluster age and use", unknown, "Not measured: "+k.CreatedErr, need, "Fix that and run again."))
 	default:
 		days := e.f.Now.Sub(k.Created).Hours() / 24
 		s := pass
@@ -1131,6 +1138,10 @@ func (e evaluator) kubernetes() []res {
 		unk("K8-6", "Certificates", need)
 	case e.Inputs.TLSSecret != "" && k.TLSSecretFound:
 		add(r("K8-6", "Certificates", pass, "TLS secret "+e.Inputs.TLSSecret+" found", need, ""))
+	case k.CertUnknown && !k.CertIssued:
+		add(r("K8-6", "Certificates", unknown, "Not checked: "+join("; ", k.TLSSecretErr, k.CertManagerWhy, k.CertErr), need, "Fix that and run again."))
+	case !k.CertIssued && k.TLSSecretErr+k.CertManagerWhy+k.CertErr == "":
+		add(r("K8-6", "Certificates", unknown, "Not checked, because the test pods could not be set up", need, "Fix that and run again."))
 	case e.Inputs.TLSSecret != "" && !k.CertIssued:
 		add(r("K8-6", "Certificates", fail, "TLS secret "+e.Inputs.TLSSecret+" could not be used: "+k.TLSSecretErr, need, "Create the secret in the instance namespace."))
 	case k.CertIssued:
@@ -1176,7 +1187,8 @@ func (e evaluator) kubernetes() []res {
 	default:
 		worstMs, who := 0.0, ""
 		for _, p := range pairs {
-			if v := math.Abs(p.OffsetMs) - p.OffsetErrMs; p.RTT.Count > 0 && v >= worstMs {
+			// A difference smaller than the measurement error counts as none.
+			if v := max(0, math.Abs(p.OffsetMs)-p.OffsetErrMs); p.RTT.Count > 0 && v >= worstMs {
 				worstMs, who = v, p.from+" and "+p.Node
 			}
 		}
@@ -1187,6 +1199,11 @@ func (e evaluator) kubernetes() []res {
 		add(x)
 	}
 	return out
+}
+
+// join joins the parts that are not empty.
+func join(sep string, parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), sep)
 }
 
 func some(s []string) string {

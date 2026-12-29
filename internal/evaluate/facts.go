@@ -77,7 +77,9 @@ type Kube struct {
 	SystemPods    []SystemPod
 	SystemPodsErr string
 	Created       time.Time
+	CreatedErr    string
 	Namespaces    map[string]bool
+	NamespacesErr string
 
 	RightsKnown   bool
 	RightsMissing []string
@@ -89,6 +91,9 @@ type Kube struct {
 	CertErr        string
 	TLSSecretFound bool
 	TLSSecretErr   string
+	// CertUnknown is set when the checker itself was stopped from finding out,
+	// for example by missing rights, as opposed to finding a problem.
+	CertUnknown bool
 }
 
 type evaluator struct {

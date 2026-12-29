@@ -183,7 +183,11 @@ func inCluster(ctx context.Context, c *config.Config, s *probe.Secrets, sp probe
 		f.DBWhy, f.S3Why, f.ThroughputWhy = why, why, why
 	}
 	if len(f.Nodes) == 0 {
-		all("no Ready node matches the node selector and tolerations")
+		if f.Kube.NodesErr != "" {
+			all(f.Kube.NodesErr)
+		} else {
+			all("no Ready node matches the node selector and tolerations")
+		}
 		return
 	}
 	if len(f.Nodes) > c.Run.MaxNodes {

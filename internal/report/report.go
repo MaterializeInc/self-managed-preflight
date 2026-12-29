@@ -173,6 +173,8 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 			co.Rating = "Incomplete"
 		case co.Counts[Warn] > 0:
 			co.Rating = "Pass with warnings"
+		case co.Counts[Pass] == 0:
+			co.Rating = "Not applicable"
 		default:
 			co.Rating = "Pass"
 		}

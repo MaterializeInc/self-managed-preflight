@@ -27,6 +27,10 @@ func (r *Report) Text(w io.Writer) {
 	for _, c := range r.Components {
 		fmt.Fprintf(w, "%-36s %-20s %s\n", c.Name, c.Rating, c.Summary())
 	}
+	fmt.Fprintf(w, "\nEnvironment\n")
+	for _, f := range r.Environment {
+		fmt.Fprintf(w, "  %s: %s\n", f.Name, f.Value)
+	}
 	for _, c := range r.Components {
 		fmt.Fprintf(w, "\n%s: %s\n", c.Name, c.Rating)
 		for _, x := range c.Results {

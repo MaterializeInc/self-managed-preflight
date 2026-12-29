@@ -245,9 +245,19 @@ func TestRatings(t *testing.T) {
 		{"K8-3", func(f *Facts) { f.Kube.Created = f.Now }, "answers: {kubernetes: {runsOtherWorkloads: no}}", report.Warn},
 		{"K8-4", func(f *Facts) { f.Kube.RightsMissing = []string{"namespaces"} }, "", report.Fail},
 		{"K8-5", nil, "answers: {kubernetes: {helmVersion: 3.1.9}}", report.Fail},
-		{"K8-6", func(f *Facts) { f.Kube.CertIssued = false }, "", report.Fail},
+		{"K8-6", func(f *Facts) { f.Kube.CertIssued, f.Kube.CertErr = false, "the issuer is not ready" }, "", report.Fail},
+		{"K8-6", func(f *Facts) { f.Kube.CertIssued, f.Kube.CertErr, f.Kube.CertUnknown = false, "forbidden", true }, "", report.NotChecked},
+		{"IN-10", func(f *Facts) { f.Kube.NamespacesErr = "forbidden" }, "", report.NotChecked},
+		{"IN-11", func(f *Facts) { f.Nodes, f.Kube.NodesErr = nil, "forbidden" }, "", report.NotChecked},
 		{"K8-7", func(f *Facts) { f.Kube.Nodes[0].Labels = nil }, "", report.Warn},
 		{"K8-8", func(f *Facts) { f.Nodes[0].Peers[0].OffsetMs = -150 }, "", report.Warn},
+		{"K8-8", func(f *Facts) {
+			for i := range f.Nodes {
+				for j := range f.Nodes[i].Peers {
+					f.Nodes[i].Peers[j].OffsetMs, f.Nodes[i].Peers[j].OffsetErrMs = 0.01, 0.1
+				}
+			}
+		}, "", report.Pass},
 		{"K8-8", func(f *Facts) { f.Nodes[0].Peers[0].OffsetMs = 1500 }, "", report.Fail},
 		{"ND-1", func(f *Facts) { f.Kube.Nodes[1].MemGiB = 60 }, "", report.Fail},
 		{"ND-1", func(f *Facts) { f.Kube.Nodes[1].MemGiB = 80 }, "", report.Warn},
