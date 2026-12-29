@@ -23,6 +23,9 @@ func (r *Report) Text(w io.Writer) {
 	for _, b := range r.Blockers {
 		fmt.Fprintf(w, "  - %s\n", b)
 	}
+	if s := r.Caveat(); s != "" {
+		fmt.Fprintf(w, "%s\n", s)
+	}
 	fmt.Fprintf(w, "\n%-36s %s\n", "COMPONENT", "RATING")
 	for _, c := range r.Components {
 		fmt.Fprintf(w, "%-36s %-20s %s\n", c.Name, c.Rating, c.Summary())

@@ -45,7 +45,7 @@ inputs:
   rolloutMethod: ""             # zero-downtime or downtime-accepted
   expectedStoredDataGiB: 0
   plannedObjects: 0             # materialized views + sources + sinks + tables
-  plannedClusters: []           # - {name: prod, size: 200cc, replicas: 2}
+  plannedClusters: []           # - {name: prod, size: 200cc, replicas: 2}; the name is optional
   sourcesAndSinks: []           # - {name: orders, type: postgres, host: db.example.com, port: 5432}
   noSourcesOrSinks: false       # set true if there are none to check yet
   installer:                    # the identity that will run the real install, if not the one running this tool
@@ -77,9 +77,9 @@ answers:
     sameSite: ""                # yes or no: same site as the cluster?
   kubernetes:
     versionVendorSupported: ""  # yes or no
-    runsOtherWorkloads: ""      # yes or no: does it already run other production workloads?
+    runsOtherWorkloads: ""      # yes or no: does it already run other workloads in production? (not the same as dedicatedNodes)
     installerCanInstall: ""     # yes or no: only used when the installer's rights cannot be read
-    helmVersion: ""             # helm version on the install machine, for example 3.19.0
+    helmVersion: ""             # helm version on the machine that will run the install, for example 3.19.0
     separatePhysicalHosts: ""   # yes or no
     machineType: ""             # bare-metal, vm-full-reservation or vm-overcommitted
     swapDisk: ""                # nvme, ssd, network or hdd: what is really underneath
@@ -276,7 +276,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passRateMultiple: 2, failRateMultiple: 1, commitsPerObjectPerSecond: 1, defaultObjects: 4500, achievedFraction: 0.98}
+    thresholds: {passRateMultiple: 2, failRateMultiple: 1, commitsPerObjectPerSecond: 1, defaultObjects: 4500, achievedFraction: 0.98, minDurationSeconds: 120}
   DB-3:
     enabled: true
     required: true
@@ -364,17 +364,17 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {p50PassMs: 100, p99PassMs: 250, p50FailMs: 250, p99FailMs: 1000, maxFailMs: 10000}
+    thresholds: {p50PassMs: 100, p99PassMs: 250, p50FailMs: 250, p99FailMs: 1000, maxFailMs: 10000, minDurationSeconds: 900}
   OS-5:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passMiBps: 500, failMiBps: 200}
+    thresholds: {passMiBps: 500, failMiBps: 200, minDurationSeconds: 30}
   OS-6:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passMiBps: 200, failMiBps: 100}
+    thresholds: {passMiBps: 200, failMiBps: 100, minDurationSeconds: 30}
   OS-7:
     enabled: true
     required: true

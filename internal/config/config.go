@@ -292,6 +292,10 @@ func Parse(docs ...[]byte) (*Config, error) {
 		if err := yaml.Unmarshal(d, &over); err != nil {
 			return nil, fmt.Errorf("configuration is not valid YAML: %w", err)
 		}
+		// Helm values work too: the configuration is what sits under config.
+		if in, ok := over["config"].(map[string]any); ok {
+			over = in
+		}
 		merge(merged, over, "", &errs)
 	}
 	if len(errs) > 0 {
@@ -309,6 +313,7 @@ func Parse(docs ...[]byte) (*Config, error) {
 	for _, sec := range []string{"checks", "verdict", "run"} {
 		diff(base[sec], merged[sec], sec, &c.Changed)
 	}
+	diff(base["mode"], merged["mode"], "mode", &c.Changed)
 	sort.Slice(c.Changed, func(i, j int) bool { return c.Changed[i].Setting < c.Changed[j].Setting })
 	return c, c.validate()
 }

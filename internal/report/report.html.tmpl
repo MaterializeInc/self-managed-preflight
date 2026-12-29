@@ -18,7 +18,7 @@ th{font-size:13px;color:var(--dim);font-weight:600}td.s{white-space:nowrap;font-
 <p class="dim">{{.Mode}} rules · run {{.RunID}} · {{time .Started}} to {{time .Finished}} · checker {{.Version}}</p>
 <div class="verdict {{slug .Verdict}}"><h1>{{.Verdict}}</h1>
 {{if .Ready}}<p>Every required check passed, every required input is present, and every warning has been accepted.</p>
-{{else}}<ul>{{range .Blockers}}<li>{{.}}</li>{{end}}</ul>{{end}}</div>
+{{else}}<ul>{{range .Blockers}}<li>{{.}}</li>{{end}}</ul>{{end}}{{with .Caveat}}<p class="more">{{.}}</p>{{end}}</div>
 <div class="scroll"><table><tr><th>Component</th><th>Rating</th><th>Checks</th></tr>
 {{range .Components}}<tr><td>{{.Name}}</td><td class="s {{slug .Rating}}">{{.Rating}}</td><td>{{.Summary}}</td></tr>{{end}}</table></div>
 {{if .Environment}}<h2>Environment</h2><div class="scroll"><table>{{range .Environment}}<tr><td class="id">{{.Name}}</td><td>{{.Value}}</td></tr>{{end}}</table></div>{{end}}

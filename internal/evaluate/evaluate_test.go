@@ -1,6 +1,7 @@
 package evaluate
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -97,7 +98,7 @@ func rate(t *testing.T, f *Facts, extra ...string) (*report.Report, map[string]r
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep := &report.Report{Mode: c.Mode}
+	rep := &report.Report{Mode: c.Mode, Changed: c.Changed}
 	raw := All(c, f)
 	report.Finish(rep, c, raw)
 	m := map[string]report.Result{}
@@ -336,6 +337,24 @@ func TestVerdictPolicy(t *testing.T) {
 	}
 }
 
+func TestJSONReportExplainsItself(t *testing.T) {
+	f := good()
+	f.DB = nil
+	rep, m := rate(t, f, "checks: {DB-1: {thresholds: {p99PassMs: 30}}}")
+	if x := m["DB-1"]; !x.Blocks || fmt.Sprint(x.Thresholds["p99PassMs"]) != "30" || len(x.Changed) != 1 {
+		t.Errorf("DB-1: %+v", x)
+	}
+	if x := m["OS-5"]; x.Blocks || len(x.Changed) != 0 || x.Thresholds["passMiBps"] == nil {
+		t.Errorf("OS-5: %+v", x)
+	}
+	if !strings.Contains(rep.Caveat(), "1 setting was changed") {
+		t.Error(rep.Caveat())
+	}
+	if _, err := rep.JSON(); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestRedaction(t *testing.T) {
 	f := good()
 	f.DB.Reach = probe.Reach{Stage: "login", Error: `password "s3/cr+t" rejected at postgres://u:s3%2Fcr%2Bt@h`}
@@ -349,5 +368,41 @@ func TestRedaction(t *testing.T) {
 	}
 	if s := b.String() + string(js); strings.Contains(s, "cr+t") || strings.Contains(s, "cr%2Bt") || !strings.Contains(s, "[hidden]") {
 		t.Error("the report shows a secret")
+	}
+}
+
+func TestShortLoadTestsCannotPass(t *testing.T) {
+	_, m := rate(t, good(), "run: {database: {rampSeconds: 5}, objectStorage: {throughputSeconds: 3}}")
+	for _, id := range []string{"DB-2", "OS-5", "OS-6"} {
+		if m[id].Status != report.Warn {
+			t.Errorf("%s: %s", id, m[id].Status)
+		}
+	}
+	f := good()
+	f.DB.Steps[0].Seconds, f.S3.Seconds = 10, 10
+	_, m = rate(t, f)
+	for _, id := range []string{"DB-1", "OS-4", "OS-7"} {
+		if m[id].Status != report.Warn {
+			t.Errorf("%s: %s", id, m[id].Status)
+		}
+	}
+}
+
+func TestBlank(t *testing.T) {
+	c, _ := config.Parse()
+	if in, an := Blank(c); len(in) < 10 || len(an) < 30 {
+		t.Error("an empty configuration has many blanks", in, an)
+	}
+	c, err := config.Parse([]byte(goodConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in, an := Blank(c); len(in) > 1 || len(an) > 2 {
+		t.Error("a full configuration only lacks the environment ID, the installer and the swap disk, which a run may find by itself", in, an)
+	}
+	// The same settings in Helm values mean the same thing.
+	h, err := config.Parse([]byte("image: {tag: x}\nconfig: {mode: evaluation}"))
+	if err != nil || h.Mode != "evaluation" {
+		t.Error(err)
 	}
 }

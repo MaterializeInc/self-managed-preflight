@@ -1,6 +1,8 @@
 The preflight run has started. With default settings it takes about 40 minutes.
+The first line of the log says how long this one should take.
 
 Follow it:
+  kubectl -n {{ .Release.Namespace }} wait --for=jsonpath='{.status.ready}'=1 job/{{ include "mz-preflight.name" . }}-{{ .Release.Revision }} --timeout=5m
   kubectl -n {{ .Release.Namespace }} logs -f job/{{ include "mz-preflight.name" . }}-{{ .Release.Revision }}
 {{- if .Values.report.configMap }}
 
@@ -9,7 +11,7 @@ Save the report when it is done:
 {{- end }}
 
 Run it again after a change:
-  helm upgrade {{ .Release.Name }} CHART --namespace {{ .Release.Namespace }} --reuse-values
+  helm upgrade {{ .Release.Name }} CHART --namespace {{ .Release.Namespace }} -f YOUR-VALUES.yaml
 
 Remove it:
   helm uninstall {{ .Release.Name }} --namespace {{ .Release.Namespace }}

@@ -35,7 +35,8 @@ docker push registry.example.com/materialize/mz-preflight:0.1.0
 ```
 
 **2. Put the credentials in a Secret,** in the namespace where Materialize will
-run. They do not pass through Helm.
+run (`inputs.instanceNamespace`). Install the checker in that same namespace. The
+credentials do not pass through Helm.
 
 ```bash
 kubectl create namespace materialize-environment
@@ -50,6 +51,7 @@ kubectl -n materialize-environment create secret generic mz-preflight \
 ```
 
 Each name is a file that holds only that value. Leave out any that do not apply.
+To correct one later, delete the Secret and create it again.
 
 | Key | Contents |
 |---|---|
@@ -64,8 +66,8 @@ In the URLs, encode special characters in passwords and keys: `/` is `%2F`,
 `+` is `%2B` and `@` is `%40`.
 
 **3. Describe the install.** Copy [`examples/values.yaml`](examples/values.yaml)
-to `my-values.yaml` and fill it in. Set `image.registry` to the registry from
-step 1. The rest has two parts:
+to `my-values.yaml` and fill it in. Set `image` to match the image
+from step 1. The rest has two parts:
 
 - `inputs`: the values the install will need, such as the Materialize version
   and the registry
@@ -78,6 +80,7 @@ step 1. The rest has two parts:
 helm install preflight ./chart/mz-preflight \
   --namespace materialize-environment -f my-values.yaml
 
+kubectl -n materialize-environment wait --for=jsonpath='{.status.ready}'=1 job/preflight-1 --timeout=5m
 kubectl -n materialize-environment logs -f job/preflight-1
 ```
 
@@ -96,14 +99,14 @@ Each run gets its own job: `preflight-2`, `preflight-3` and so on.
 ## Run it with Docker
 
 Use this from a machine that has a kubeconfig for the cluster. Put the
-credential files from the table above in `./secrets`. The configuration file
-holds what sits under `config:` in the Helm values.
+credential files from the table above in `./secrets`. The same `my-values.yaml`
+works here: only the part under `config:` is used.
 
 ```bash
 mkdir -p report && chmod 777 report     # the container does not run as root
 docker run --rm \
   -v "$PWD/secrets:/secrets:ro" \
-  -v "$PWD/config.yaml:/config.yaml:ro" \
+  -v "$PWD/my-values.yaml:/config.yaml:ro" \
   -v "$HOME/.kube/config:/kubeconfig:ro" \
   -v "$PWD/report:/report" \
   registry.example.com/materialize/mz-preflight:0.1.0 run \
@@ -146,6 +149,20 @@ config:
       - {check: DB-6, customer: "Name", materialize: "Name", note: "larger disk arrives in March"}
 ```
 
+## Let an AI agent run it
+
+An AI agent can collect the inputs, run the checker and explain the report.
+Point it at [`AGENTS.md`](AGENTS.md), which many agents read on their own. If it
+only has the image, `docker run --rm IMAGE guide` prints the same text. For
+Claude there is also a skill in `.claude/skills/materialize-preflight`, which
+loads when you open this repository.
+
+The guide tells the agent never to loosen a limit to get a pass, never to ask
+for passwords in chat, and to ask you before it changes the cluster or starts
+load tests. An agent can still get things wrong, so create the credentials
+yourself. You can also check its work: the top of the report says whether any
+setting was changed or any warning accepted, and lists them.
+
 ## Change a limit or a rule
 
 Every threshold and policy is configuration, so you never need a new image. To
@@ -174,11 +191,20 @@ config:
 ```
 
 Two safeguards apply. A setting that does not exist is an error, so a typo cannot
-silently leave a default in place. And the report lists every limit and rule that
-differs from the defaults. A shortened load test can fail or warn, but it cannot
-fully pass.
+silently leave a default in place. And the report lists every limit, rule and
+test setting that differs from the defaults. A shortened load test can fail or
+warn, but it cannot fully pass.
 
-`preflight check-config FILE` checks a file without testing anything.
+## Check your file first
+
+```bash
+docker run --rm -v "$PWD/my-values.yaml:/c.yaml:ro" \
+  registry.example.com/materialize/mz-preflight:0.1.0 check-config /c.yaml
+```
+
+This tests nothing. It finds typos, and lists the inputs and answers that are
+still blank and the images your cluster must be able to pull. From a checkout
+with Go, `go run ./cmd/preflight check-config my-values.yaml` does the same.
 
 ## Sites without internet access
 

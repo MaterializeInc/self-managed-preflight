@@ -3,3 +3,6 @@ chart
 reports
 dist
 *.md
+!AGENTS.md
+.claude
+examples

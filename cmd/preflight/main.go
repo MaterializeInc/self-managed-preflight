@@ -16,8 +16,10 @@ import (
 	"syscall"
 	"time"
 
+	preflight "github.com/MaterializeInc/self-managed-preflight"
 	"github.com/MaterializeInc/self-managed-preflight/internal/cluster"
 	"github.com/MaterializeInc/self-managed-preflight/internal/config"
+	"github.com/MaterializeInc/self-managed-preflight/internal/evaluate"
 	"github.com/MaterializeInc/self-managed-preflight/internal/probe"
 	"github.com/MaterializeInc/self-managed-preflight/internal/report"
 	"github.com/MaterializeInc/self-managed-preflight/internal/run"
@@ -31,6 +33,7 @@ const usage = `Checks that an environment is ready for a self-managed Materializ
   preflight check-config  check configuration files without testing anything
   preflight defaults      print the default configuration, thresholds included
   preflight cleanup       remove test data left by a run that was killed
+  preflight guide         print the guide for AI agents: rules, steps, report format
   preflight version
 
 Run "preflight run -h" for options.
@@ -59,6 +62,8 @@ func main() {
 		err = checkConfig(os.Args[2:])
 	case "defaults":
 		_, err = os.Stdout.Write(config.DefaultsYAML)
+	case "guide":
+		fmt.Print(preflight.Guide)
 	case "cleanup":
 		err = cleanup(ctx, os.Args[2:])
 	case "probe":
@@ -131,6 +136,15 @@ func checkConfig(files []string) error {
 	for _, x := range c.Changed {
 		fmt.Printf("  changed: %s: %s (default %s)\n", x.Setting, x.Value, x.Default)
 	}
+	section := func(title string, l []string) {
+		if len(l) > 0 {
+			fmt.Printf("\n%s\n  %s\n", title, strings.Join(l, "\n  "))
+		}
+	}
+	inputs, answers := evaluate.Blank(c)
+	section("Inputs still needed:", inputs)
+	section("Questions still blank (reported as not checked, unless the run can find out by itself):", answers)
+	section("Images the cluster must be able to pull:", run.Images(c))
 	return nil
 }
 

@@ -28,7 +28,8 @@ type Options struct {
 
 const interrupted = "the run was interrupted"
 
-func images(c *config.Config) []string {
+// Images lists what NW-6 will pull on every node.
+func Images(c *config.Config) []string {
 	in := c.Inputs
 	l := append([]string{}, in.Images...)
 	if len(l) == 0 && in.MaterializeVersion != "" {
@@ -213,7 +214,7 @@ func inCluster(ctx context.Context, c *config.Config, s *probe.Secrets, sp probe
 	}
 	if anyOn(c, "NW-6") {
 		logf("pulling the Materialize images on every node")
-		k.Images(ctx, f.Nodes, images(c))
+		k.Images(ctx, f.Nodes, Images(c))
 	}
 	if c.Inputs.Swap != config.No && anyOn(c, "SW-6") {
 		logf("measuring swap speed")

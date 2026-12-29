@@ -725,6 +725,10 @@ func (r *s3Run) clean(ctx context.Context, prefix string) error {
 	var lastErr atomic.Value
 	for pass := 0; pass < 1000; pass++ {
 		out, err := cl.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: r.bucket, Prefix: &prefix})
+		if err != nil && cl != r.c { // the restore key does not work, the main one might
+			cl = r.c
+			out, err = cl.ListObjectVersions(ctx, &s3.ListObjectVersionsInput{Bucket: r.bucket, Prefix: &prefix})
+		}
 		if err != nil {
 			if keys, lerr := r.list(ctx, prefix, 1000); lerr != nil || len(keys) > 0 {
 				return fmt.Errorf("objects under %s could not all be removed", prefix)

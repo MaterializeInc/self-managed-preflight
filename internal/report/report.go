@@ -34,6 +34,10 @@ type Result struct {
 	Fix         string   `json:"fix,omitempty"`
 	Downgraded  bool     `json:"downgraded,omitempty"`
 	AcceptedBy  string   `json:"acceptedBy,omitempty"`
+	// Blocks is true when this check alone keeps the verdict at not ready.
+	Blocks     bool           `json:"blocks"`
+	Thresholds map[string]any `json:"thresholds,omitempty"` // as used in this run
+	Changed    []string       `json:"changedSettings,omitempty"`
 }
 
 type Component struct {
@@ -43,7 +47,12 @@ type Component struct {
 	Results []Result       `json:"results"`
 }
 
+// SchemaVersion goes up when a field of the JSON report is removed or changes
+// meaning. New fields do not change it.
+const SchemaVersion = 1
+
 type Report struct {
+	Schema       int             `json:"schemaVersion"`
 	Tool         string          `json:"tool"`
 	Version      string          `json:"version"`
 	RunID        string          `json:"runId"`
@@ -101,6 +110,7 @@ func plural(n int, one, many string) string {
 
 // Finish applies policy to raw results, groups them and reaches the verdict.
 func Finish(r *Report, c *config.Config, raw []Result) {
+	r.Schema = SchemaVersion
 	accepted := map[string]config.AcceptedWarning{}
 	for _, a := range c.Verdict.AcceptedWarnings {
 		accepted[a.Check] = a
@@ -153,6 +163,21 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 				panic("unknown status " + x.Status)
 			}
 		}
+		if x.Status == Pass || x.Status == NotApplicable {
+			x.Fix = ""
+		}
+		x.Blocks = x.Required && (x.Status == Fail ||
+			x.Status == Missing && c.Verdict.MissingInputBlocks ||
+			x.Status == NotChecked && c.Verdict.NotCheckedBlocks ||
+			x.Status == Warn && c.Verdict.RequireWarningAcceptance && x.AcceptedBy == "")
+		if ch.Thresholds.Kind != 0 {
+			_ = ch.Thresholds.Decode(&x.Thresholds)
+		}
+		for _, d := range r.Changed {
+			if strings.HasPrefix(d.Setting, "checks."+x.ID+".") {
+				x.Changed = append(x.Changed, d.Setting)
+			}
+		}
 		by[x.Component] = append(by[x.Component], x)
 	}
 	r.InputsReady = true
@@ -199,6 +224,29 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 	if r.Ready {
 		r.Verdict = "READY"
 	}
+}
+
+// Caveat says what a reader must know before trusting the verdict.
+func (r *Report) Caveat() string {
+	accepted := 0
+	for _, c := range r.Components {
+		for _, x := range c.Results {
+			if x.AcceptedBy != "" {
+				accepted++
+			}
+		}
+	}
+	var p []string
+	if n := len(r.Changed); n > 0 {
+		p = append(p, plural(n, "setting was changed from its default", "settings were changed from their defaults"))
+	}
+	if accepted > 0 {
+		p = append(p, plural(accepted, "warning was accepted by name", "warnings were accepted by name"))
+	}
+	if len(p) == 0 {
+		return ""
+	}
+	return "Based on configuration: " + strings.Join(p, ", and ") + ". See the details below."
 }
 
 func sortIDs(ids []string) {
@@ -262,6 +310,11 @@ func (r *Redactor) Clean(rep *Report) {
 			x.Measured, x.Requirement, x.Fix, x.AcceptedBy = t(x.Measured), t(x.Requirement), t(x.Fix), t(x.AcceptedBy)
 			for k := range x.Notes {
 				x.Notes[k] = t(x.Notes[k])
+			}
+			for k, v := range x.Thresholds {
+				if s, ok := v.(string); ok {
+					x.Thresholds[k] = t(s)
+				}
 			}
 		}
 	}

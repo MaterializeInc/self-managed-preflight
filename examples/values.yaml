@@ -4,7 +4,8 @@
 
 image:
   registry: ""                  # your registry, if you mirrored the image
-  repository: materialize/mz-preflight
+  repository: materialize/mz-preflight   # path in that registry
+  tag: ""                       # empty means the chart's version
 imagePullSecrets: []
 
 config:
@@ -42,7 +43,7 @@ config:
     rolloutMethod: ""             # zero-downtime or downtime-accepted
     expectedStoredDataGiB: 0
     plannedObjects: 0             # materialized views + sources + sinks + tables
-    plannedClusters: []           # - {name: prod, size: 200cc, replicas: 2}
+    plannedClusters: []           # - {name: prod, size: 200cc, replicas: 2}; the name is optional
     sourcesAndSinks: []           # - {name: orders, type: postgres, host: db.example.com, port: 5432}
     noSourcesOrSinks: false       # set true if there are none to check yet
     installer:                    # the identity that will run the real install, if not the one running this tool
@@ -74,9 +75,9 @@ config:
       sameSite: ""                # yes or no: same site as the cluster?
     kubernetes:
       versionVendorSupported: ""  # yes or no
-      runsOtherWorkloads: ""      # yes or no: does it already run other production workloads?
+      runsOtherWorkloads: ""      # yes or no: does it already run other workloads in production? (not the same as dedicatedNodes)
       installerCanInstall: ""     # yes or no: only used when the installer's rights cannot be read
-      helmVersion: ""             # helm version on the install machine, for example 3.19.0
+      helmVersion: ""             # helm version on the machine that will run the install, for example 3.19.0
       separatePhysicalHosts: ""   # yes or no
       machineType: ""             # bare-metal, vm-full-reservation or vm-overcommitted
       swapDisk: ""                # nvme, ssd, network or hdd: what is really underneath
@@ -99,6 +100,12 @@ config:
       monitoring: ""              # full, partial or none
       supportBundle: ""           # allowed, needs-approval or not-allowed
       secretSharing: ""           # agreed or chat-or-email
+
+  # A short trial run of about 5 minutes. The load tests cannot fully pass with it,
+  # so take it out again for the real run.
+  # run:
+  #   database: {durationSeconds: 30, rampSeconds: 10}
+  #   objectStorage: {durationSeconds: 30, throughputSeconds: 5, maxWriteGiB: 5}
 
   # To change how something is rated, for example:
   # checks:

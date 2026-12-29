@@ -491,7 +491,7 @@ func (e evaluator) database() []res {
 		why = "no metadata database URL was supplied"
 	}
 	if d != nil && !d.Reach.OK {
-		why = "the database could not be reached"
+		why = "the database could not be used: " + stage(&d.Reach) + ". See DB-9"
 	} else if d != nil && d.Error != "" {
 		why = d.Error
 	}
@@ -532,10 +532,7 @@ func (e evaluator) database() []res {
 			x.Status = fail
 			x.Notes = append(x.Notes, fmt.Sprintf("%d commits failed. The first error was: %s", s.Errors, s.FirstError))
 		}
-		if s.Seconds < num("minDurationSeconds")*0.99 {
-			x.Status = worst(x.Status, warn)
-			x.Notes = append(x.Notes, fmt.Sprintf("The test was shortened to %s seconds. A pass needs %s, because stalls come and go.", n(math.Round(s.Seconds)), n(num("minDurationSeconds"))))
-		}
+		e.short(&x, s.Seconds)
 		add(x)
 
 		hold := DBHold(e.Config)
@@ -563,6 +560,7 @@ func (e evaluator) database() []res {
 		for _, s := range d.Steps {
 			x.Notes = append(x.Notes, fmt.Sprintf("Asked for %s per second: reached %s, p50 %s ms, p99 %s ms, slowest %s ms.", n(s.TargetRate), n(math.Round(s.AchievedRate)), n(s.Latency.P50), n(s.Latency.P99), n(s.Latency.Max)))
 		}
+		e.short(&x, float64(e.Run.Database.RampSeconds))
 		if !given {
 			x.Notes = append(x.Notes, fmt.Sprintf("No object count was given, so %s was assumed.", n(objs)))
 		}
@@ -836,7 +834,7 @@ func (e evaluator) objectStore() []res {
 			gap(fmt.Sprintf("Old versions are removed after %d days, sooner than database backups need them.", noncur))
 		}
 		if ab == 0 {
-			gap("No rule removes incomplete uploads. Some stores, MinIO among them, ignore such a rule and have their own setting for it; if yours does, check that setting and accept this warning.")
+			gap("No rule removes incomplete uploads. Some stores, MinIO among them, ignore such a rule and have their own setting for it; if yours does, check that setting, and record that both sides accept this warning.")
 		} else if float64(ab) > abort {
 			gap(fmt.Sprintf("Incomplete uploads are kept for %d days.", ab))
 		}
@@ -864,6 +862,7 @@ func (e evaluator) objectStore() []res {
 		if d.Get.Count == 0 {
 			x.Status, x.Measured = fail, "No object could be read back"
 		}
+		e.short(&x, d.Seconds)
 		add(x)
 		pct := 100 * float64(d.FailedAttempts) / float64(d.Calls)
 		st = lowGood(pct, e.Num("OS-7", "passErrorPercent"), e.Num("OS-7", "failErrorPercent"))
@@ -874,10 +873,7 @@ func (e evaluator) objectStore() []res {
 		if d.FirstFailure != "" {
 			x.Notes = append(x.Notes, "First error: "+d.FirstFailure)
 		}
-		if d.Seconds < e.Num("OS-7", "minDurationSeconds")*0.99 {
-			x.Status = worst(x.Status, warn)
-			x.Notes = append(x.Notes, fmt.Sprintf("The test was shortened to %s seconds. A pass needs %s.", n(math.Round(d.Seconds)), n(e.Num("OS-7", "minDurationSeconds"))))
-		}
+		e.short(&x, d.Seconds)
 		add(x)
 	} else {
 		if ok && why == "" {
@@ -916,8 +912,13 @@ func (e evaluator) objectStore() []res {
 			notes = append(notes, fmt.Sprintf("Only %d node(s) were available for a test planned with %d.", len(f.Throughput), want))
 		}
 		fix := "Add storage nodes or faster disks, raise the store's chunk size to 10 MiB or more, and check the network between the cluster and the store."
-		add(r("OS-5", "Read throughput", highGood(rd, e.Num("OS-5", "passMiBps"), e.Num("OS-5", "failMiBps")), n(math.Round(rd))+c, needR, fix, append(append([]string{}, notes...), "Reads may have been served from the store's memory, so disks could be slower.")...))
-		add(r("OS-6", "Write throughput", highGood(wr, e.Num("OS-6", "passMiBps"), e.Num("OS-6", "failMiBps")), n(math.Round(wr))+c, needW, fix, notes...))
+		secs := float64(e.Run.ObjectStorage.ThroughputSeconds)
+		x := r("OS-5", "Read throughput", highGood(rd, e.Num("OS-5", "passMiBps"), e.Num("OS-5", "failMiBps")), n(math.Round(rd))+c, needR, fix, append(append([]string{}, notes...), "Reads may have been served from the store's memory, so disks could be slower.")...)
+		e.short(&x, secs)
+		add(x)
+		x = r("OS-6", "Write throughput", highGood(wr, e.Num("OS-6", "passMiBps"), e.Num("OS-6", "failMiBps")), n(math.Round(wr))+c, needW, fix, notes...)
+		e.short(&x, secs)
+		add(x)
 	} else {
 		if why == "" || ok {
 			why = tputWhy
@@ -943,7 +944,14 @@ func (e evaluator) objectStore() []res {
 	pm, fm := e.Num("OS-10", "passMultiple"), e.Num("OS-10", "failMultiple")
 	need = fmt.Sprintf("At least %s times the expected data. Fails below %s times", n(pm), n(fm))
 	if exp == 0 || a.FreeCapacityGiB == 0 {
-		add(r("OS-10", "Free capacity", unknown, blank, need, "Set inputs.expectedStoredDataGiB and answers.objectStorage.freeCapacityGiB."))
+		var set []string
+		if exp == 0 {
+			set = append(set, "inputs.expectedStoredDataGiB")
+		}
+		if a.FreeCapacityGiB == 0 {
+			set = append(set, "answers.objectStorage.freeCapacityGiB")
+		}
+		add(r("OS-10", "Free capacity", unknown, blank, need, "Set "+strings.Join(set, " and ")+"."))
 	} else {
 		add(r("OS-10", "Free capacity", highGood(a.FreeCapacityGiB/exp, pm, fm), fmt.Sprintf("Answered: %s GiB free for %s GiB of data, %s times", n(a.FreeCapacityGiB), n(exp), n(a.FreeCapacityGiB/exp)), need, "Add capacity. Old versions are kept for about two weeks, so storage use is higher than the data size."))
 	}
@@ -1163,7 +1171,9 @@ func (e evaluator) kubernetes() []res {
 		add(r("K8-7", "Zone labels", unknown, "Not measured: "+w, need, "Fix that and run again."))
 	} else {
 		var no []string
+		zones := map[string]bool{}
 		for _, x := range e.targets() {
+			zones[x.Labels[label]] = true
 			if x.Labels[label] == "" {
 				no = append(no, x.Name)
 			}
@@ -1171,7 +1181,7 @@ func (e evaluator) kubernetes() []res {
 		if len(no) > 0 {
 			add(r("K8-7", "Zone labels", e.policy("K8-7", "missing"), "Missing on "+some(no), need, "Label each node with its rack or room. If there is only one, give every node the same value."))
 		} else {
-			add(r("K8-7", "Zone labels", pass, "Present on every Materialize node", need, ""))
+			add(r("K8-7", "Zone labels", pass, fmt.Sprintf("Present on every Materialize node, %d zone(s)", len(zones)), need, ""))
 		}
 	}
 
@@ -1204,6 +1214,16 @@ func (e evaluator) kubernetes() []res {
 // join joins the parts that are not empty.
 func join(sep string, parts ...string) string {
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), sep)
+}
+
+// short keeps a load test that ran for less than its minimum from passing.
+func (e evaluator) short(x *res, seconds float64) {
+	if need := e.Num(x.ID, "minDurationSeconds"); seconds < need*0.99 {
+		if x.Status == pass {
+			x.Status, x.Fix = warn, "Run the test at its full length. Nothing else is wrong so far."
+		}
+		x.Notes = append(x.Notes, fmt.Sprintf("The test was shortened to %s seconds. A pass needs %s, because stalls come and go.", n(math.Round(seconds)), n(need)))
+	}
 }
 
 func some(s []string) string {
@@ -1517,7 +1537,7 @@ func (e evaluator) swap() []res {
 			put(2, highGood(m, pr, fr), x.Name, fmt.Sprintf("%s GiB of swap for %s GiB of memory, %s times", n(math.Round(float64(total)/(1<<20)*10)/10), n(math.Round(float64(d.MemTotalKiB)/(1<<20)*10)/10), n(math.Round(m*100)/100)), "Add swap on each node.")
 		}
 		can := d.SwapMax != "" && d.SwapMax != "0"
-		kubeletFix := "On each node, use cgroup v2 and set failSwapOn: false and swapBehavior: LimitedSwap in the kubelet configuration."
+		kubeletFix := "On each node, use cgroup v2 and set failSwapOn: false and swapBehavior: LimitedSwap in the kubelet configuration. Changing the cgroup version is an operating system setting and needs a reboot, so do one node at a time."
 		switch {
 		case !d.CgroupV2:
 			put(3, fail, x.Name, "the node uses cgroup v1, where pods cannot use swap", kubeletFix)
