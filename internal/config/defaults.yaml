@@ -349,7 +349,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {}
+    thresholds: {missingPartsCount: warn}
   OS-2:
     enabled: true
     required: true
@@ -496,7 +496,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {nvme: pass, ssd: warn, network: fail, hdd: fail}
+    thresholds: {nvme: pass, ssd: warn, network: fail, hdd: fail, zram: fail}
   SW-2:
     enabled: true
     required: true

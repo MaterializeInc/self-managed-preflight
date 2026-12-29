@@ -1,0 +1,48 @@
+# The checker's image. For a disconnected site, mirror it and change these.
+image:
+  registry: ""             # for example registry.example.com; empty uses the cluster's default registry
+  repository: materialize/mz-preflight
+  tag: ""                  # empty uses the chart's appVersion
+  pullPolicy: IfNotPresent
+# Names of pull secrets for the checker's own image.
+imagePullSecrets: []
+
+# Name of a Kubernetes Secret in the release namespace that holds the
+# credentials. Create it yourself, so they never pass through Helm. Keys:
+#   metadata-database-url, object-store-url, license-key,
+#   restore-access-key-id, restore-secret-access-key,
+#   admin-password, ca-bundle.pem
+# Leave out any that do not apply.
+existingSecret: mz-preflight
+
+# Inputs, answers, thresholds and policies. Anything left out keeps its
+# default. Print every setting with: docker run IMAGE defaults
+config: {}
+#  mode: production
+#  inputs:
+#    materializeVersion: v26.56.0
+#  checks:
+#    DB-1:
+#      thresholds: {p99PassMs: 30}
+
+report:
+  # The report is stored in a ConfigMap named after the release, plus "-report".
+  configMap: true
+
+# Mark the job as failed when the verdict is not ready. Useful in pipelines.
+failJobWhenNotReady: false
+
+rbac:
+  create: true
+serviceAccount:
+  create: true
+  name: ""
+
+# Where the coordinating pod runs. The test pods follow config.inputs instead.
+nodeSelector: {}
+tolerations: []
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {memory: 256Mi}
+podAnnotations: {}
+podLabels: {}

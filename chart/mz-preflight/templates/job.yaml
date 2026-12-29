@@ -1,0 +1,75 @@
+# The name carries the release revision, so "helm upgrade" starts a fresh run.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "mz-preflight.name" . }}-{{ .Release.Revision }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  template:
+    metadata:
+      labels:
+        {{- include "mz-preflight.labels" . | nindent 8 }}
+        {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{ end }}
+      {{- with .Values.podAnnotations }}
+      annotations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "mz-preflight.serviceAccount" . }}
+      # Long enough for a stopped run to remove its test data.
+      terminationGracePeriodSeconds: 360
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- range . }}
+        - name: {{ . | quote }}
+        {{- end }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: preflight
+          image: {{ include "mz-preflight.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - run
+            - --config=/etc/preflight/config/config.yaml
+            - --secrets-dir=/etc/preflight/secrets
+            {{- if .Values.report.configMap }}
+            - --report-configmap={{ include "mz-preflight.name" . }}-report
+            {{- end }}
+            {{- if not .Values.failJobWhenNotReady }}
+            - --exit-zero
+            {{- end }}
+          env:
+            - name: PREFLIGHT_IMAGE
+              value: {{ include "mz-preflight.image" . | quote }}
+            - name: PREFLIGHT_IMAGE_PULL_SECRETS
+              value: {{ join "," .Values.imagePullSecrets | quote }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/preflight/config, readOnly: true}
+            - {name: secrets, mountPath: /etc/preflight/secrets, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "mz-preflight.name" . }}-config
+        - name: secrets
+          secret:
+            secretName: {{ .Values.existingSecret }}
+            # The run still starts without it, and reports each missing input.
+            optional: true
+        - name: tmp
+          emptyDir: {}

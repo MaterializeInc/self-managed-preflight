@@ -1,0 +1,97 @@
+// Package evaluate turns measured facts and supplied answers into ratings.
+// It does no input or output, so every rule can be tested directly.
+package evaluate
+
+import (
+	"time"
+
+	"github.com/MaterializeInc/self-managed-preflight/internal/config"
+	"github.com/MaterializeInc/self-managed-preflight/internal/license"
+	"github.com/MaterializeInc/self-managed-preflight/internal/probe"
+)
+
+// Facts is everything a run found out. A nil part was not measured, and the
+// matching Why says what got in the way.
+type Facts struct {
+	Now time.Time
+
+	Has struct{ MetadataURL, ObjectStoreURL, LicenseKey, RestoreKeys, CABundle, AdminPassword bool }
+
+	License    *license.Info
+	LicenseErr string
+	CABundleN  int
+	CAExpiry   time.Time
+	CAErr      string
+
+	DB            *probe.DBResult
+	DBWhy         string
+	S3            *probe.S3Result
+	S3Why         string
+	Throughput    []*probe.ThroughputResult
+	ThroughputWhy string
+
+	Kube    *Kube
+	KubeWhy string
+	Nodes   []Node // the nodes Materialize will run on
+}
+
+type Node struct {
+	Name     string
+	Facts    *probe.NodeFacts
+	Why      string
+	Swap     *probe.SwapResult
+	SwapWhy  string
+	Peers    []probe.PeerResult
+	PeersWhy string
+	Images   []Image
+	ImageWhy string
+}
+
+type Image struct {
+	Ref   string
+	OK    bool
+	Error string
+}
+
+type NodeInfo struct {
+	Name             string
+	Ready            bool
+	Target           bool
+	Arch             string
+	CPU, MemGiB      float64 // capacity
+	FreeCPU, FreeMiB float64 // allocatable minus what running pods request
+	Labels           map[string]string
+}
+
+type SystemPod struct {
+	Name        string
+	Running     bool
+	State       string
+	LastRestart time.Time
+}
+
+type Kube struct {
+	Version       string
+	Nodes         []NodeInfo
+	NodesErr      string
+	SystemPods    []SystemPod
+	SystemPodsErr string
+	Created       time.Time
+	Namespaces    map[string]bool
+
+	RightsKnown   bool
+	RightsMissing []string
+	RightsWhy     string
+
+	CertManager    bool
+	CertManagerWhy string
+	CertIssued     bool
+	CertErr        string
+	TLSSecretFound bool
+	TLSSecretErr   string
+}
+
+type evaluator struct {
+	*config.Config
+	f *Facts
+}

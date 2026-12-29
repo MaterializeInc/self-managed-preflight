@@ -1,0 +1,77 @@
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "mz-preflight.serviceAccount" . }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+{{- end }}
+{{- if .Values.rbac.create }}
+{{- $subject := dict "kind" "ServiceAccount" "name" (include "mz-preflight.serviceAccount" .) "namespace" .Release.Namespace }}
+---
+# In its own namespace: run test pods, and remove them again.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "mz-preflight.name" . }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [create, get, list, delete]}
+  - {apiGroups: [""], resources: [pods/log], verbs: [get]}
+  - {apiGroups: [""], resources: [secrets], verbs: [create, delete]}
+  - {apiGroups: [""], resources: [configmaps], verbs: [create]}
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: ["{{ include "mz-preflight.name" . }}-report"]
+    verbs: [update]
+  - {apiGroups: [cert-manager.io], resources: [certificates, issuers], verbs: [create, get, delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "mz-preflight.name" . }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "mz-preflight.name" . }}}
+subjects: {{- list $subject | toYaml | nindent 2 }}
+---
+# Across the cluster: read only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "mz-preflight.name" . }}-{{ .Release.Namespace }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: [nodes, pods], verbs: [list]}
+  - {apiGroups: [""], resources: [namespaces], verbs: [get]}
+  # Asks what the installer named in config.inputs.installer may do.
+  - {apiGroups: [authorization.k8s.io], resources: [subjectaccessreviews], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "mz-preflight.name" . }}-{{ .Release.Namespace }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ include "mz-preflight.name" . }}-{{ .Release.Namespace }}}
+subjects: {{- list $subject | toYaml | nindent 2 }}
+{{- $in := .Values.config.inputs | default dict }}
+{{- if and $in.tlsSecret $in.instanceNamespace }}
+---
+# Look at the one TLS secret named in the inputs.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "mz-preflight.name" . }}-tls
+  namespace: {{ $in.instanceNamespace }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: [secrets], resourceNames: [{{ $in.tlsSecret | quote }}], verbs: [get]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "mz-preflight.name" . }}-tls
+  namespace: {{ $in.instanceNamespace }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "mz-preflight.name" . }}-tls}
+subjects: {{- list $subject | toYaml | nindent 2 }}
+{{- end }}
+{{- end }}

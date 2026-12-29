@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -411,6 +412,25 @@ func diff(a, b any, path string, out *[]Change) {
 func show(v any) string {
 	if v == nil {
 		return "(not set)"
+	}
+	// Helm rewrites large whole numbers as 1.048576e+06, which is no change.
+	if f, ok := v.(float64); ok {
+		return strconv.FormatFloat(f, 'f', -1, 64)
+	}
+	if l, ok := v.([]any); ok {
+		var p []string
+		for _, x := range l {
+			p = append(p, show(x))
+		}
+		return "[" + strings.Join(p, " ") + "]"
+	}
+	if m, ok := v.(map[string]any); ok {
+		var p []string
+		for k, x := range m {
+			p = append(p, k+": "+show(x))
+		}
+		sort.Strings(p)
+		return "{" + strings.Join(p, ", ") + "}"
 	}
 	return fmt.Sprint(v)
 }

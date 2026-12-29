@@ -1,0 +1,7 @@
+apiVersion: v2
+name: mz-preflight
+description: Checks that a cluster and its services are ready for a self-managed Materialize install
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.25.0-0"
