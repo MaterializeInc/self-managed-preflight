@@ -1,0 +1,4 @@
+/preflight
+/dist/
+/reports/
+*.secret

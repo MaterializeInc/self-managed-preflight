@@ -1,0 +1,275 @@
+// Package report holds check results, reaches the verdict and renders it.
+package report
+
+import (
+	"fmt"
+	"net/url"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/MaterializeInc/self-managed-preflight/internal/config"
+)
+
+type Status string
+
+const (
+	Pass          Status = "pass"
+	Warn          Status = "warn"
+	Fail          Status = "fail"
+	Missing       Status = "missing"     // a required input was not supplied
+	NotChecked    Status = "not-checked" // never counted as a pass
+	NotApplicable Status = "not-applicable"
+)
+
+type Result struct {
+	ID          string   `json:"id"`
+	Component   string   `json:"component"`
+	Title       string   `json:"title"`
+	Status      Status   `json:"status"`
+	Required    bool     `json:"required"`
+	Measured    string   `json:"measured"`
+	Requirement string   `json:"requirement"`
+	Notes       []string `json:"notes,omitempty"`
+	Fix         string   `json:"fix,omitempty"`
+	Downgraded  bool     `json:"downgraded,omitempty"`
+	AcceptedBy  string   `json:"acceptedBy,omitempty"`
+}
+
+type Component struct {
+	Name    string         `json:"name"`
+	Rating  string         `json:"rating"`
+	Counts  map[Status]int `json:"counts"`
+	Results []Result       `json:"results"`
+}
+
+type Report struct {
+	Tool         string          `json:"tool"`
+	Version      string          `json:"version"`
+	RunID        string          `json:"runId"`
+	Mode         string          `json:"mode"`
+	Started      time.Time       `json:"started"`
+	Finished     time.Time       `json:"finished"`
+	Ready        bool            `json:"ready"`
+	Verdict      string          `json:"verdict"`
+	Blockers     []string        `json:"blockers"`
+	InputsReady  bool            `json:"inputsReady"`
+	Components   []Component     `json:"components"`
+	Environment  []Fact          `json:"environment"`
+	Changed      []config.Change `json:"changedSettings"`
+	Interrupted  bool            `json:"interrupted,omitempty"`
+	CleanupNotes []string        `json:"cleanupNotes,omitempty"`
+}
+
+type Fact struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// Order is the order components appear in.
+var Order = []string{
+	"Install inputs", "Metadata database", "Object storage", "Kubernetes",
+	"Nodes and capacity", "Local disk and swap", "Network, certificates and images", "People and operations",
+}
+
+func componentOf(id string) string {
+	switch id[:strings.Index(id, "-")] {
+	case "IN":
+		return Order[0]
+	case "DB":
+		return Order[1]
+	case "OS":
+		return Order[2]
+	case "K8":
+		return Order[3]
+	case "ND":
+		return Order[4]
+	case "SW":
+		return Order[5]
+	case "NW":
+		return Order[6]
+	}
+	return Order[7]
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
+// Finish applies policy to raw results, groups them and reaches the verdict.
+func Finish(r *Report, c *config.Config, raw []Result) {
+	accepted := map[string]config.AcceptedWarning{}
+	for _, a := range c.Verdict.AcceptedWarnings {
+		accepted[a.Check] = a
+	}
+	seen := map[string]bool{}
+	for _, x := range raw {
+		seen[x.ID] = true
+	}
+	for id := range c.Checks {
+		if !seen[id] { // a check with no result must be visible
+			raw = append(raw, Result{ID: id, Title: id, Status: NotChecked, Measured: "No result was produced"})
+		}
+	}
+	by := map[string][]Result{}
+	var fails, missing, unchecked, warns []string
+	for _, x := range raw {
+		ch := c.Checks[x.ID]
+		x.Component, x.Required = componentOf(x.ID), ch.Required
+		if !ch.Enabled {
+			x.Status, x.Measured, x.Notes, x.Fix = NotChecked, "Turned off in the configuration", nil, ""
+		}
+		onFail := ch.OnFail.Production
+		if c.Mode == "evaluation" {
+			onFail = ch.OnFail.Evaluation
+		}
+		if (x.Status == Fail || x.Status == Missing) && onFail == "warn" {
+			x.Notes = append([]string{fmt.Sprintf("Would be %q, counted as a warning by the %s settings.", x.Status, c.Mode)}, x.Notes...)
+			x.Status, x.Downgraded = Warn, true
+		}
+		if a, ok := accepted[x.ID]; ok && x.Status == Warn {
+			x.AcceptedBy = a.Customer + " and " + a.Materialize
+			if a.Note != "" {
+				x.AcceptedBy += " (" + a.Note + ")"
+			}
+		}
+		if x.Required {
+			switch x.Status {
+			case Fail:
+				fails = append(fails, x.ID)
+			case Missing:
+				missing = append(missing, x.ID)
+			case NotChecked:
+				unchecked = append(unchecked, x.ID)
+			case Warn:
+				if x.AcceptedBy == "" {
+					warns = append(warns, x.ID)
+				}
+			case Pass, NotApplicable:
+			default:
+				panic("unknown status " + x.Status)
+			}
+		}
+		by[x.Component] = append(by[x.Component], x)
+	}
+	r.InputsReady = true
+	for _, name := range Order {
+		rs := by[name]
+		sort.SliceStable(rs, func(i, j int) bool { return num(rs[i].ID) < num(rs[j].ID) })
+		co := Component{Name: name, Counts: map[Status]int{}, Results: rs}
+		for _, x := range rs {
+			co.Counts[x.Status]++
+			if name == Order[0] && x.Required && (x.Status == Missing || x.Status == Fail || x.Status == NotChecked) {
+				r.InputsReady = false
+			}
+		}
+		switch {
+		case co.Counts[Fail] > 0:
+			co.Rating = "Fail"
+		case co.Counts[Missing] > 0 || co.Counts[NotChecked] > 0:
+			co.Rating = "Incomplete"
+		case co.Counts[Warn] > 0:
+			co.Rating = "Pass with warnings"
+		default:
+			co.Rating = "Pass"
+		}
+		r.Components = append(r.Components, co)
+	}
+	r.Blockers = []string{}
+	add := func(on bool, ids []string, one, many string) {
+		if on && len(ids) > 0 {
+			sortIDs(ids)
+			r.Blockers = append(r.Blockers, plural(len(ids), one, many)+": "+strings.Join(ids, ", "))
+		}
+	}
+	add(true, fails, "check failed", "checks failed")
+	add(c.Verdict.MissingInputBlocks, missing, "required input is missing", "required inputs are missing")
+	add(c.Verdict.NotCheckedBlocks, unchecked, "required check has no result", "required checks have no result")
+	add(c.Verdict.RequireWarningAcceptance, warns, "warning has not been accepted by both sides", "warnings have not been accepted by both sides")
+	if r.Interrupted {
+		r.Blockers = append(r.Blockers, "The run was interrupted before it finished")
+	}
+	r.Ready = len(r.Blockers) == 0
+	r.Verdict = "NOT READY"
+	if r.Ready {
+		r.Verdict = "READY"
+	}
+}
+
+func sortIDs(ids []string) {
+	rank := func(id string) int {
+		for i, n := range Order {
+			if n == componentOf(id) {
+				return i*1000 + num(id)
+			}
+		}
+		return 0
+	}
+	sort.Slice(ids, func(i, j int) bool { return rank(ids[i]) < rank(ids[j]) })
+}
+
+func num(id string) (n int) {
+	fmt.Sscanf(id[strings.Index(id, "-")+1:], "%d", &n)
+	return
+}
+
+// Redactor removes known secret values from any text that leaves the tool.
+type Redactor struct{ rep *strings.Replacer }
+
+func NewRedactor(secrets ...string) *Redactor {
+	set := map[string]bool{}
+	for _, s := range secrets {
+		s = strings.TrimSpace(s)
+		if len(s) < 3 {
+			continue
+		}
+		for _, v := range []string{s, url.QueryEscape(s), url.PathEscape(s), url.UserPassword("", s).String()[1:]} {
+			set[v] = true
+			j := fmt.Sprintf("%q", v)
+			set[j[1:len(j)-1]] = true
+		}
+	}
+	var all []string
+	for s := range set {
+		all = append(all, s)
+	}
+	sort.Slice(all, func(i, j int) bool { return len(all[i]) > len(all[j]) })
+	var pairs []string
+	for _, s := range all {
+		pairs = append(pairs, s, "[hidden]")
+	}
+	return &Redactor{strings.NewReplacer(pairs...)}
+}
+
+func (r *Redactor) Text(s string) string {
+	if r == nil || r.rep == nil {
+		return s
+	}
+	return r.rep.Replace(s)
+}
+
+// Clean redacts every free-text field of a report.
+func (r *Redactor) Clean(rep *Report) {
+	t := r.Text
+	for i := range rep.Components {
+		for j := range rep.Components[i].Results {
+			x := &rep.Components[i].Results[j]
+			x.Measured, x.Requirement, x.Fix, x.AcceptedBy = t(x.Measured), t(x.Requirement), t(x.Fix), t(x.AcceptedBy)
+			for k := range x.Notes {
+				x.Notes[k] = t(x.Notes[k])
+			}
+		}
+	}
+	for i := range rep.Environment {
+		rep.Environment[i].Value = t(rep.Environment[i].Value)
+	}
+	for i := range rep.CleanupNotes {
+		rep.CleanupNotes[i] = t(rep.CleanupNotes[i])
+	}
+	for i := range rep.Changed {
+		rep.Changed[i].Value = t(rep.Changed[i].Value)
+	}
+}

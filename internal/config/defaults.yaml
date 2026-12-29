@@ -1,0 +1,618 @@
+# Default configuration for the self-managed Materialize preflight checker.
+#
+# Every number and policy the checker uses to rate an environment is in this
+# file. Override any of them in your own file (or in the Helm chart's `config`
+# value); you only need to include what you change. Unknown keys are rejected,
+# so a typo cannot silently leave a default in place, and the report lists
+# every rating setting that differs from these defaults.
+
+# production or evaluation. Each check says how a failure counts in each mode.
+mode: production
+
+# ---------------------------------------------------------------------------
+# What you plan to install. Secrets do not go here: see `secrets` in the README.
+# ---------------------------------------------------------------------------
+inputs:
+  materializeVersion: ""        # for example v26.56.0
+  environmentId: ""             # UUID, only if the license key does not carry one
+  providerType: ""              # generic for on-prem
+  region: ""                    # any name for the site, for example dc1
+  operatorNamespace: ""
+  instanceNamespace: ""
+  registry: ""                  # for example registry.example.com/materialize; empty means docker.io/materialize
+  registryIsPrivate: ""         # yes or no: does pulling need a pull secret?
+  imagePullSecrets: []          # names of pull secrets in the namespace the checker runs in
+  images: []                    # full image list to pull; empty means the standard list for the version
+  extraImages: []               # more images to pull, for example your cert-manager mirror
+  nodeSelector: {}              # labels of the nodes Materialize will run on
+  tolerations: []               # Kubernetes tolerations for those nodes
+  dedicatedNodes: ""            # yes or no: are the Materialize nodes tainted or dedicated?
+  swap: ""                      # on or off
+  certificateIssuer:
+    kind: ""                    # Issuer or ClusterIssuer
+    name: ""
+  tlsSecret: ""                 # name of an existing TLS secret, instead of an issuer
+  v1CRD: ""                     # yes or no: will the v1 custom resource be installed?
+  privateCertificates: ""       # yes or no: is any certificate signed by a private CA?
+  hostnames:
+    sql: ""
+    console: ""
+  externalUsers: ""             # yes or no: do users connect from outside the cluster?
+  loadBalancer:
+    type: ""                    # for example MetalLB, F5, ingress-nginx
+    addressRange: ""
+  authenticatorKind: ""         # None, Password, Sasl or Oidc
+  rolloutMethod: ""             # zero-downtime or downtime-accepted
+  expectedStoredDataGiB: 0
+  plannedObjects: 0             # materialized views + sources + sinks + tables
+  plannedClusters: []           # - {name: prod, size: 200cc, replicas: 2}
+  sourcesAndSinks: []           # - {name: orders, type: postgres, host: db.example.com, port: 5432}
+  noSourcesOrSinks: false       # set true if there are none to check yet
+  installer:                    # the identity that will run the real install, if not the one running this tool
+    user: ""
+    groups: []
+
+# ---------------------------------------------------------------------------
+# Answers a tool cannot measure. Leave blank if unknown: a blank answer is
+# reported as "not checked", never as a pass.
+# ---------------------------------------------------------------------------
+answers:
+  database:
+    provisionedIOPS: 0
+    storageShared: ""           # yes or no: is the disk shared with other workloads?
+    vcpu: 0
+    memoryGiB: 0
+    diskGiB: 0
+    dedicated: ""               # yes or no: used only by Materialize?
+    highAvailability: ""        # automatic-tested, standby-untested or none
+    backupMethod: ""            # point-in-time, hourly-dump or none
+    backupRetentionDays: 0
+    restoreTested: ""           # yes or no
+  objectStorage:
+    product: ""
+    version: ""
+    approval: ""                # approved, evaluation-only or not-reviewed (by Materialize)
+    redundancy: ""              # multi-node or single
+    freeCapacityGiB: 0
+    sameSite: ""                # yes or no: same site as the cluster?
+  kubernetes:
+    versionVendorSupported: ""  # yes or no
+    runsOtherWorkloads: ""      # yes or no: does it already run other production workloads?
+    installerCanInstall: ""     # yes or no: only used when the installer's rights cannot be read
+    helmVersion: ""             # helm version on the install machine, for example 3.19.0
+    separatePhysicalHosts: ""   # yes or no
+    machineType: ""             # bare-metal, vm-full-reservation or vm-overcommitted
+    swapDisk: ""                # nvme, ssd, network or hdd: what is really underneath
+  network:
+    sameSiteNodes: ""           # yes or no: are all nodes in one site?
+    disconnected: ""            # yes or no: is this site cut off from the internet?
+    chartsAndImagesMirrored: "" # yes or no
+    telemetryDisabled: ""       # yes or no
+    userAccess: ""              # load-balancer, ingress, port-forward or none
+  people:
+    owners:                     # a named person for each layer, plus a backup
+      kubernetes: {name: "", backup: ""}
+      database: {name: "", backup: ""}
+      objectStorage: {name: "", backup: ""}
+      network: {name: "", backup: ""}
+    experience: ""              # own-production, vendor-covered or none
+    vendorSupport: ""           # active, community or pending
+    installCallAccess: ""       # on-call, within-15-minutes or unavailable
+    installMachineTested: ""    # yes or no: kubectl, helm and git tested against the cluster
+    monitoring: ""              # full, partial or none
+    supportBundle: ""           # allowed, needs-approval or not-allowed
+    secretSharing: ""           # agreed or chat-or-email
+
+# ---------------------------------------------------------------------------
+# How the overall verdict is reached.
+# ---------------------------------------------------------------------------
+verdict:
+  requireWarningAcceptance: true   # each warning must be accepted by a person on both sides
+  notCheckedBlocks: true           # a required check that did not run means not ready
+  missingInputBlocks: true         # a missing required input means not ready
+  # acceptedWarnings:
+  #   - {check: DB-6, customer: "Name", materialize: "Name", note: "disk grows in March"}
+  acceptedWarnings: []
+
+# ---------------------------------------------------------------------------
+# How the tests run. These change what is measured, not how it is rated.
+# ---------------------------------------------------------------------------
+run:
+  maxNodes: 50                  # per-node checks stop (as not checked) beyond this
+  podStartTimeoutSeconds: 180
+  imagePullTimeoutSeconds: 1200
+  clockSamples: 50
+  bandwidthSeconds: 8
+  stealSampleSeconds: 20
+  database:
+    durationSeconds: 900
+    rampSeconds: 120            # length of the higher-rate run after the main one
+    connections: 50             # Materialize's pool size for one process
+    payloadBytes: 1024
+    isolation: read committed   # matches persist_pg_consensus_read_committed: on
+  objectStorage:
+    durationSeconds: 900
+    concurrency: 32
+    burstIntervalSeconds: 15    # latency is measured in bursts, to bound data written
+    burstRounds: 2
+    objectMiB: 1
+    throughputSeconds: 30       # each for write and read
+    throughputClients: 3        # nodes that transfer at the same time
+    throughputConcurrency: 16   # per node
+    throughputSizesMiB: [8, 16, 32, 64]
+    maxWriteGiB: 40             # hard cap on scratch data written by one run
+  swap:
+    method: auto                # auto (use swap itself), path (scratch file) or off
+    path: ""                    # host directory on the swap disk, for method: path
+    durationSeconds: 30
+    sizeMiB: 1024
+    concurrency: 64
+  probe:
+    cpuRequest: 100m
+    memoryRequest: 256Mi
+    memoryLimit: 1Gi
+
+# ---------------------------------------------------------------------------
+# Ratings. For every check:
+#   enabled:    false turns the test off. It is then reported as not checked.
+#   required:   false means the check can never block the verdict.
+#   onFail:     how a failure counts in each mode: fail or warn.
+#   thresholds: the numbers and policies behind pass, warn and fail.
+# ---------------------------------------------------------------------------
+checks:
+  # Required install inputs. A missing one is reported as "missing".
+  IN-1:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {expiryWarnDays: 30, communityMemoryGiB: 24, requireValidSignature: true}
+  IN-2:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-3:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-4:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-5:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {}
+  IN-6:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-7:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {minimumMajor: 26}
+  IN-8:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-9:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {recommendedProvider: generic, otherProvider: warn}
+  IN-10:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-11:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-12:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {swapOff: warn}
+  IN-13:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {}
+  IN-14:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {}
+  IN-15:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-16:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {none: fail}
+  IN-17:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-18:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-19:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  IN-20:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {missing: warn}
+  IN-21:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+
+  DB-1:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {p50PassMs: 5, p99PassMs: 20, p99FailMs: 100, maxFailMs: 1000, minDurationSeconds: 900}
+  DB-2:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passRateMultiple: 2, failRateMultiple: 1, commitsPerObjectPerSecond: 1, defaultObjects: 4500, achievedFraction: 0.98}
+  DB-3:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {p50PassMs: 2, p50FailMs: 10}
+  DB-4:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds:
+      sizes:
+        - {maxObjects: 4500, iops: 3000}
+        - {maxObjects: 18000, iops: 6000}
+      sharedStorage: warn
+  DB-5:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds:
+      sizes:
+        - {maxObjects: 4500, vcpu: 2, memoryGiB: 16}
+        - {maxObjects: 18000, vcpu: 8, memoryGiB: 64}
+  DB-6:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passGiB: 200, failGiB: 100}
+  DB-7:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passConnections: 500, connectionsPerProcess: 100, failConnections: 200}
+  DB-8:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {requireFsync: true, requireSynchronousCommit: true}
+  DB-9:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  DB-10:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  DB-11:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passMajor: 15, failBelowMajor: 14, newestKnownMajor: 19}
+  DB-12:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {ignoreDatabases: [postgres]}
+  DB-13:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {automaticTested: pass, standbyUntested: warn, none: fail}
+  DB-14:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {minRetentionDays: 7, untestedRestore: warn}
+
+  OS-1:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  OS-2:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {}
+  OS-3:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {extraDaysAfterBackup: 7, abortIncompleteUploadDays: 1, rulesMissing: warn}
+  OS-4:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {p50PassMs: 100, p99PassMs: 250, p50FailMs: 250, p99FailMs: 1000, maxFailMs: 10000}
+  OS-5:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passMiBps: 500, failMiBps: 200}
+  OS-6:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passMiBps: 200, failMiBps: 100}
+  OS-7:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passErrorPercent: 0, failErrorPercent: 0.1, retries: 5, minDurationSeconds: 900}
+  OS-8:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {multiNode: pass, single: fail}
+  OS-9:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {approved: pass, evaluationOnly: warn, notReviewed: fail}
+  OS-10:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passMultiple: 3, failMultiple: 2}
+  OS-11:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  OS-12:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {p50PassMs: 2, p50FailMs: 10, otherSite: fail}
+
+  K8-1:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {minimum: "1.31", supportedFrom: "1.35", supportedTo: "1.38"}
+  K8-2:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {restartWindowHours: 24, systemNamespaces: [kube-system], allNodes: true}
+  K8-3:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passAgeDays: 30}
+  K8-4:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  K8-5:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {minimum: "3.2.0"}
+  K8-6:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  K8-7:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {label: topology.kubernetes.io/zone, missing: warn}
+  K8-8:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passMs: 100, failMs: 1000}
+
+  ND-1:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passGiBPerVCPU: 7, failGiBPerVCPU: 4}
+  ND-2:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds:
+      # CPU and memory of one process of each size, from the operator chart.
+      clusterSizes:
+        25cc: {cpu: 0.5, memoryMiB: 3881, processes: 1}
+        50cc: {cpu: 1, memoryMiB: 7762, processes: 1}
+        100cc: {cpu: 2, memoryMiB: 15525, processes: 1}
+        200cc: {cpu: 4, memoryMiB: 31050, processes: 1}
+        300cc: {cpu: 6, memoryMiB: 46575, processes: 1}
+        400cc: {cpu: 8, memoryMiB: 62100, processes: 1}
+        600cc: {cpu: 12, memoryMiB: 93150, processes: 1}
+        800cc: {cpu: 16, memoryMiB: 124201, processes: 1}
+        1200cc: {cpu: 24, memoryMiB: 186301, processes: 1}
+        1600cc: {cpu: 31, memoryMiB: 240640, processes: 1}
+        3200cc: {cpu: 62, memoryMiB: 481280, processes: 1}
+        6400cc: {cpu: 62, memoryMiB: 481280, processes: 2}
+  ND-3:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passMultiple: 2, failMultiple: 1, baseCPU: 3.5, baseMemoryMiB: 10240}
+  ND-4:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {passNodes: 3, warnNodes: 2, sharedPhysicalHost: warn}
+  ND-5:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passStealPercent: 1, failStealPercent: 5, overcommitted: fail}
+  ND-6:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {supported: [amd64, arm64], mixed: warn}
+
+  SW-1:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {nvme: pass, ssd: warn, network: fail, hdd: fail}
+  SW-2:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passMultipleOfRAM: 2, failMultipleOfRAM: 1}
+  SW-3:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  SW-4:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {stableSwapVersion: "1.34", betaSwap: warn}
+  SW-5:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {label: materialize.cloud/swap, value: "true", onSomeNodes: warn}
+  SW-6:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passIOPS: 50000, failIOPS: 20000, p99PassMs: 2, p99FailMs: 10}
+  SW-7:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds:
+      differs: warn
+      sysctls: {vm.swappiness: 100, vm.min_free_kbytes: 1048576, vm.watermark_scale_factor: 100}
+
+  NW-1:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  NW-2:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {ports: [6875, 6876, 6877, 6878, 6879, 2100, 2101, 2102, 2103]}
+  NW-3:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {passGbps: 10, failGbps: 5}
+  NW-4:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {p99PassMs: 1, p99FailMs: 5, otherSite: fail}
+  NW-5:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {warnExpiryDays: 30, plaintext: warn}
+  NW-6:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {}
+  NW-7:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {notMirrored: fail, telemetryOn: warn}
+  NW-8:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {loadBalancer: pass, ingress: pass, portForward: warn, none: fail}
+  NW-9:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {unreachable: warn}
+
+  OP-1:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {missingOwner: fail, missingBackup: warn}
+  OP-2:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {ownProduction: pass, vendorCovered: warn, none: fail}
+  OP-3:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {active: pass, community: warn, pending: fail}
+  OP-4:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {onCall: pass, within15Minutes: warn, unavailable: fail}
+  OP-5:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {tested: pass, notTested: fail}
+  OP-6:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {full: pass, partial: warn, none: fail}
+  OP-7:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: warn}
+    thresholds: {allowed: pass, needsApproval: warn, notAllowed: fail}
+  OP-8:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds: {agreed: pass, chatOrEmail: fail}
