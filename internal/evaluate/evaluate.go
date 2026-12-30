@@ -181,8 +181,10 @@ func (e evaluator) inputs() []res {
 			case days < e.Num("IN-1", "expiryWarnDays"):
 				x.Status, x.Fix = warn, "Ask Materialize for a new key before this one runs out."
 			}
+			e.val(&x, "daysLeft", days, e.Num("IN-1", "expiryWarnDays"))
+			x.OtherCause = l.NotBefore.After(f.Now) || !l.SignatureVerified && e.Bool("IN-1", "requireValidSignature")
 			if _, _, mem, _, _, _ := e.processes(); l.CreditLimited && mem/1024 > e.Num("IN-1", "communityMemoryGiB") {
-				x.Status = worst(x.Status, warn)
+				x.Status, x.OtherCause = worst(x.Status, warn), true
 				x.Notes = append(x.Notes, fmt.Sprintf("This key has a usage limit. The planned clusters need %s GiB of memory and the community license allows %s GiB, so confirm the limit with Materialize.", n(math.Ceil(mem/1024)), n(e.Num("IN-1", "communityMemoryGiB"))))
 			}
 			add(x)
@@ -351,10 +353,8 @@ func (e evaluator) inputs() []res {
 			add(r("IN-11", "Node selector and tolerations", unknown, "Not tested: "+f.KubeWhy, need, ""))
 		case f.Kube.NodesErr != "":
 			add(r("IN-11", "Node selector and tolerations", unknown, "Not tested: "+f.Kube.NodesErr, need, "Give the checker its rights (rbac.create) and run again."))
-		case ran == 0 || ran < len(f.Nodes):
-			add(r("IN-11", "Node selector and tolerations", fail, fmt.Sprintf("A test pod ran on %d of %d matching nodes", ran, len(f.Nodes)), need, "Check the node labels, the taints and the tolerations."))
 		default:
-			add(r("IN-11", "Node selector and tolerations", pass, fmt.Sprintf("A test pod ran on all %d matching nodes", ran), need, ""))
+			add(e.placement(ran, need))
 		}
 	}
 	// IN-12 swap choice
@@ -508,6 +508,11 @@ func (e evaluator) database() []res {
 	passM, failM := e.Num("DB-2", "passRateMultiple"), e.Num("DB-2", "failRateMultiple")
 	objs, given := e.objects()
 	need2 := fmt.Sprintf("At least %s times the planned load of %s commits per second", n(passM), n(Rate(e.Config)))
+	capped := func(x *res) {
+		if slices.ContainsFunc(d.Steps, func(s probe.DBStep) bool { return s.Capped }) {
+			x.Notes = append(x.Notes, fmt.Sprintf("The test stopped early, because the database had written the %s GiB of write-ahead log that run.database.maxWriteGiB allows.", n(e.Run.Database.MaxWriteGiB)))
+		}
+	}
 	slow := "Put the write-ahead log on fast local SSD or NVMe storage, close to the cluster, and check that nothing else uses the disk."
 	if d == nil || len(d.Steps) == 0 || !d.Steps[0].Complete {
 		if d != nil && d.Reach.OK && why == f.DBWhy {
@@ -529,21 +534,28 @@ func (e evaluator) database() []res {
 		x := r("DB-1", "Commit latency", st, fmt.Sprintf("p50 %s ms, p99 %s ms, slowest %s ms, worst minute p99 %s ms, over %s minutes at %s commits per second",
 			n(s.Latency.P50), n(s.Latency.P99), n(s.Latency.Max), n(s.WorstMinuteP99), n(s.Seconds/60), n(math.Round(s.AchievedRate))), need1, slow)
 		e.speed(&x)
+		e.val(&x, "p50Ms", s.Latency.P50, num("p50PassMs"))
+		e.val(&x, "p99Ms", s.Latency.P99, num("p99PassMs"))
+		e.val(&x, "maxMs", s.Latency.Max, num("maxFailMs"))
 		if s.Errors > 0 {
-			x.Status = fail
+			x.Status, x.OtherCause = fail, true
 			x.Notes = append(x.Notes, fmt.Sprintf("%d commits failed. The first error was: %s", s.Errors, s.FirstError))
 		}
 		e.short(&x, s.Seconds)
+		capped(&x)
 		add(x)
 
 		hold := DBHold(e.Config)
 		tight := probe.Hold{P50Ms: num("p50PassMs"), P99Ms: num("p99PassMs"), MaxMs: num("maxFailMs"), Achieved: hold.Achieved}
 		planned := Rate(e.Config)
 		best := 0.0
+		var top probe.DBStep
 		st = fail
 		for _, s := range d.Steps {
 			if s.Within(hold) {
-				best = max(best, s.TargetRate)
+				if s.TargetRate > best {
+					best, top = s.TargetRate, s
+				}
 				if m := s.TargetRate / planned; m >= failM*0.999 {
 					st = pickBetter(st, warn)
 					if m >= passM*0.999 && s.Within(tight) {
@@ -559,14 +571,20 @@ func (e evaluator) database() []res {
 		}
 		x = r("DB-2", "Commit rate", st, m, need2, slow)
 		e.speed(&x)
+		e.val(&x, "commitsPerSecond", best, passM*planned*0.999)
+		if best > 0 {
+			e.val(&x, "p50Ms", top.Latency.P50, tight.P50Ms)
+			e.val(&x, "p99Ms", top.Latency.P99, tight.P99Ms)
+		}
 		if x.FarTooSlow && slices.ContainsFunc(d.Steps, func(s probe.DBStep) bool { return s.Errors > 0 }) {
-			x.Status = fail // commits that fail are not a matter of speed
+			x.Status, x.OtherCause = fail, true // commits that fail are not a matter of speed
 			x.Notes = append(x.Notes, "Some commits failed during this test.")
 		}
 		for _, s := range d.Steps {
 			x.Notes = append(x.Notes, fmt.Sprintf("Asked for %s per second: reached %s, p50 %s ms, p99 %s ms, slowest %s ms.", n(s.TargetRate), n(math.Round(s.AchievedRate)), n(s.Latency.P50), n(s.Latency.P99), n(s.Latency.Max)))
 		}
-		e.short(&x, float64(e.Run.Database.RampSeconds))
+		e.short(&x, d.Steps[len(d.Steps)-1].Seconds)
+		capped(&x)
 		if !given {
 			x.Notes = append(x.Notes, fmt.Sprintf("No object count was given, so %s was assumed.", n(objs)))
 		}
@@ -577,6 +595,7 @@ func (e evaluator) database() []res {
 	if facts && d.RTT.Count > 0 {
 		x := r("DB-3", "Round trip to the database", lowGood(d.RTT.P50, e.Num("DB-3", "p50PassMs"), e.Num("DB-3", "p50FailMs")), fmt.Sprintf("p50 %s ms, p99 %s ms", n(d.RTT.P50), n(d.RTT.P99)), need, "Move the database to the same site as the cluster.")
 		e.speed(&x)
+		e.val(&x, "p50Ms", d.RTT.P50, e.Num("DB-3", "p50PassMs"))
 		add(x)
 	} else {
 		add(unk("DB-3", "Round trip to the database", need))
@@ -636,7 +655,9 @@ func (e evaluator) database() []res {
 	if a.DiskGiB == 0 {
 		add(r("DB-6", "Database disk", unknown, blank, need, "Set answers.database.diskGiB."))
 	} else {
-		add(r("DB-6", "Database disk", highGood(a.DiskGiB, e.Num("DB-6", "passGiB"), e.Num("DB-6", "failGiB")), "Answered: "+n(a.DiskGiB)+" GiB", need, "Give the database a larger disk."))
+		x := r("DB-6", "Database disk", highGood(a.DiskGiB, e.Num("DB-6", "passGiB"), e.Num("DB-6", "failGiB")), "Answered: "+n(a.DiskGiB)+" GiB", need, "Give the database a larger disk.")
+		e.val(&x, "diskGiB", a.DiskGiB, e.Num("DB-6", "passGiB"))
+		add(x)
 	}
 
 	// DB-7
@@ -644,8 +665,27 @@ func (e evaluator) database() []res {
 	want := max(e.Num("DB-7", "passConnections"), e.Num("DB-7", "connectionsPerProcess")*float64(procs+1))
 	need = fmt.Sprintf("At least %s connections free. Fails below %s", n(want), n(e.Num("DB-7", "failConnections")))
 	if facts {
-		free := d.MaxConnections - d.Reserved - d.OtherConns
-		add(r("DB-7", "Free database connections", highGood(float64(free), want, e.Num("DB-7", "failConnections")), fmt.Sprintf("%d free: max_connections is %d, %d reserved, %d in use", free, d.MaxConnections, d.Reserved, d.OtherConns), need, fmt.Sprintf("Raise max_connections to about %s and restart the database.", n(want+float64(d.Reserved+d.OtherConns)))))
+		free := d.Free()
+		m := fmt.Sprintf("%d free: max_connections is %d, %d reserved, %d in use", free, d.MaxConnections, d.Reserved, d.OtherConns)
+		var fix []string
+		if float64(d.MaxConnections-d.Reserved-d.OtherConns) < want {
+			fix = append(fix, fmt.Sprintf("Raise max_connections to about %s and restart the database.", n(want+float64(d.Reserved+d.OtherConns))))
+		}
+		if d.UserLimit >= 0 {
+			m += fmt.Sprintf(". This user may open %d and has %d open", d.UserLimit, d.UserConns)
+			if float64(d.UserLimit-d.UserConns) < want {
+				fix = append(fix, "Raise or remove this user's own connection limit (ALTER ROLE ... CONNECTION LIMIT).")
+			}
+		}
+		if d.DatabaseLimit >= 0 {
+			m += fmt.Sprintf(". This database allows %d and has %d open", d.DatabaseLimit, d.DatabaseConns)
+			if float64(d.DatabaseLimit-d.DatabaseConns) < want {
+				fix = append(fix, "Raise or remove this database's own connection limit (ALTER DATABASE ... CONNECTION LIMIT).")
+			}
+		}
+		x := r("DB-7", "Free database connections", highGood(float64(free), want, e.Num("DB-7", "failConnections")), m, need, strings.Join(fix, " "))
+		e.val(&x, "freeConnections", float64(free), want)
+		add(x)
 		s := pass
 		if d.Fsync != "on" && e.Bool("DB-8", "requireFsync") || d.SyncCommit == "off" && e.Bool("DB-8", "requireSynchronousCommit") {
 			s = fail
@@ -695,7 +735,8 @@ func (e evaluator) database() []res {
 	var others []string
 	if facts {
 		var t struct {
-			Ignore []string `yaml:"ignoreDatabases"`
+			Ignore      []string `yaml:"ignoreDatabases"`
+			IgnoreUsers []string `yaml:"ignoreUsers"`
 		}
 		e.Thresholds("DB-12", &t)
 		for _, x := range d.OtherDatabases {
@@ -704,12 +745,14 @@ func (e evaluator) database() []res {
 			}
 		}
 		for _, x := range d.OtherUsers {
-			others = append(others, "user "+x)
+			if !contains(t.IgnoreUsers, x) {
+				others = append(others, "user "+x)
+			}
 		}
 	}
 	switch {
 	case len(others) > 0:
-		add(r("DB-12", "Dedicated to Materialize", fail, "Also found "+strings.Join(others, ", "), need, "Use a separate database server for Materialize. If these are only maintenance databases, list them in checks.DB-12.thresholds.ignoreDatabases."))
+		add(r("DB-12", "Dedicated to Materialize", fail, "Also found "+strings.Join(others, ", "), need, "Use a separate database server for Materialize. If these only do maintenance or monitoring, list them in checks.DB-12.thresholds.ignoreDatabases or ignoreUsers."))
 	case a.Dedicated == config.No:
 		add(r("DB-12", "Dedicated to Materialize", fail, "Answered: shared with another workload", need, "Use a separate database server for Materialize."))
 	case a.Dedicated == "":
@@ -734,7 +777,18 @@ func (e evaluator) database() []res {
 	case a.BackupMethod == "point-in-time" && a.BackupRetentionDays == 0:
 		add(r("DB-14", "Database backups", unknown, "Point-in-time recovery, but no retention given", need, "Set answers.database.backupRetentionDays."))
 	case a.BackupMethod == "point-in-time" && float64(a.BackupRetentionDays) < e.Num("DB-14", "minRetentionDays"):
-		add(r("DB-14", "Database backups", warn, fmt.Sprintf("Kept for %d days", a.BackupRetentionDays), need, "Keep them for longer."))
+		x := r("DB-14", "Database backups", warn, fmt.Sprintf("Kept for %d days", a.BackupRetentionDays), need, "Keep them for longer.")
+		e.val(&x, "retentionDays", float64(a.BackupRetentionDays), e.Num("DB-14", "minRetentionDays"))
+		if a.RestoreTested != config.Yes { // the retention must not hide this
+			x.Status, x.OtherCause = worst(warn, e.policy("DB-14", "untestedRestore")), true
+			x.Fix += " Restore one backup to prove it works."
+			x.Measured += ", and restoring one is not known to have been tested"
+			if a.RestoreTested == "" {
+				x.Status = worst(x.Status, unknown)
+				x.Fix = "Keep them for longer, and set answers.database.restoreTested."
+			}
+		}
+		add(x)
 	case a.RestoreTested == "":
 		add(r("DB-14", "Database backups", unknown, "Backups exist, but not stated whether a restore was tested", need, "Set answers.database.restoreTested."))
 	case a.RestoreTested == config.No:
@@ -830,7 +884,9 @@ func (e evaluator) objectStore() []res {
 			if ru.NoncurrentDays > 0 && (noncur == 0 || ru.NoncurrentDays < noncur) {
 				noncur = ru.NoncurrentDays
 			}
-			ab = max(ab, ru.AbortUploadDays)
+			if ru.AbortUploadDays > 0 && (ab == 0 || ru.AbortUploadDays < ab) { // the earliest rule wins
+				ab = ru.AbortUploadDays
+			}
 		}
 		gap := func(s string) {
 			x.Status = worst(x.Status, e.policy("OS-3", "rulesMissing"))
@@ -854,7 +910,7 @@ func (e evaluator) objectStore() []res {
 	need = fmt.Sprintf("p50 at most %s ms and p99 at most %s ms. %s above a p50 of %s ms or a p99 of %s ms. Fails if any call takes over %s seconds", n(num("p50PassMs")), n(num("p99PassMs")), e.beyond("OS-4"), n(num("p50FailMs")), n(num("p99FailMs")), n(num("maxFailMs")/1000))
 	need7 := fmt.Sprintf("Errors on at most %s%% of calls, over %s minutes. Fails above %s%%, or if a call still fails after retries", n(e.Num("OS-7", "passErrorPercent")), n(e.Num("OS-7", "minDurationSeconds")/60), n(e.Num("OS-7", "failErrorPercent")))
 	if ok && d.Complete && d.Calls > 0 {
-		st, stuck := pass, false
+		st, stuck, p50, p99 := pass, false, 0.0, 0.0
 		var parts []string
 		for _, p := range []struct {
 			n string
@@ -862,29 +918,59 @@ func (e evaluator) objectStore() []res {
 		}{{"write", struct{ P50, P99, Max float64 }{d.Put.P50, d.Put.P99, d.Put.Max}}, {"read", struct{ P50, P99, Max float64 }{d.Get.P50, d.Get.P99, d.Get.Max}}, {"delete", struct{ P50, P99, Max float64 }{d.Delete.P50, d.Delete.P99, d.Delete.Max}}} {
 			st = worst(st, lowGood(p.s.P50, num("p50PassMs"), num("p50FailMs")), lowGood(p.s.P99, num("p99PassMs"), num("p99FailMs")))
 			stuck = stuck || p.s.Max > num("maxFailMs")
+			p50, p99 = max(p50, p.s.P50), max(p99, p.s.P99)
 			parts = append(parts, fmt.Sprintf("%s p50 %s ms, p99 %s ms, slowest %s ms", p.n, n(p.s.P50), n(p.s.P99), n(p.s.Max)))
 		}
 		x := r("OS-4", "Latency of small calls", st, strings.Join(parts, "; "), need, "Look for slow disks or an overloaded gateway, and check the store's chunk size: 10 MiB or more suits Materialize better than 1 or 4 MiB.", fmt.Sprintf("%d MiB objects, %d calls at a time.", e.Run.ObjectStorage.ObjectMiB, e.Run.ObjectStorage.Concurrency))
 		e.speed(&x)
+		e.val(&x, "p50Ms", p50, num("p50PassMs"))
+		e.val(&x, "p99Ms", p99, num("p99PassMs"))
+		capped := func(x *res) {
+			if d.Capped {
+				x.Notes = append(x.Notes, fmt.Sprintf("The test stopped early, because it had written its share of the %s GiB that run.objectStorage.maxWriteGiB allows.", n(e.Run.ObjectStorage.MaxWriteGiB)))
+			}
+		}
 		if stuck {
-			x.Status = fail
+			x.Status, x.OtherCause = fail, true
 			x.Notes = append(x.Notes, fmt.Sprintf("A call took over %s seconds. Materialize gives up on reads that take too long, so this fails whatever tooSlow is set to.", n(num("maxFailMs")/1000)))
 		}
 		if d.Get.Count == 0 {
-			x.Status, x.Measured = fail, "No object could be read back"
+			x.Status, x.Measured, x.OtherCause = fail, "No object could be read back", true
 		}
 		e.short(&x, d.Seconds)
+		capped(&x)
 		add(x)
+		var big, bigBad uint64
+		first := d.FirstFailure
+		for _, t := range f.Throughput { // the large transfers count too
+			if t != nil {
+				big, bigBad = big+t.WriteCalls+t.ReadCalls, bigBad+t.WriteErrors+t.ReadErrors
+				if first == "" {
+					first = t.FirstError
+				}
+			}
+		}
+		// The worse of the two tests decides, so that neither hides the other.
 		pct := 100 * float64(d.FailedAttempts) / float64(d.Calls)
+		if big > 0 {
+			pct = max(pct, 100*float64(bigBad)/float64(big))
+		}
 		st = lowGood(pct, e.Num("OS-7", "passErrorPercent"), e.Num("OS-7", "failErrorPercent"))
 		if d.FailedCalls > 0 {
 			st = fail
 		}
-		x = r("OS-7", "Errors and throttling", st, fmt.Sprintf("%d errors in %d calls over %s minutes, %d still failing after retries", d.FailedAttempts, d.Calls, n(d.Seconds/60), d.FailedCalls), need7, "Look in the object store's logs for throttling or overload.")
-		if d.FirstFailure != "" {
-			x.Notes = append(x.Notes, "First error: "+d.FirstFailure)
+		found := fmt.Sprintf("%d errors in %d small calls over %s minutes, %d still failing after retries", d.FailedAttempts, d.Calls, n(d.Seconds/60), d.FailedCalls)
+		if big > 0 {
+			found += fmt.Sprintf(". %d errors in %d large transfers", bigBad, big)
+		}
+		x = r("OS-7", "Errors and throttling", st, found, need7, "Look in the object store's logs for throttling or overload.")
+		e.val(&x, "errorPercent", pct, e.Num("OS-7", "passErrorPercent"))
+		x.OtherCause = d.FailedCalls > 0
+		if first != "" {
+			x.Notes = append(x.Notes, "First error: "+first)
 		}
 		e.short(&x, d.Seconds)
+		capped(&x)
 		add(x)
 	} else {
 		if ok && why == "" {
@@ -897,10 +983,12 @@ func (e evaluator) objectStore() []res {
 	// OS-5, OS-6
 	needR := fmt.Sprintf("At least %s MiB/s from several nodes at once. %s below %s", n(e.Num("OS-5", "passMiBps")), e.beyond("OS-5"), n(e.Num("OS-5", "failMiBps")))
 	needW := fmt.Sprintf("At least %s MiB/s from several nodes at once. %s below %s", n(e.Num("OS-6", "passMiBps")), e.beyond("OS-6"), n(e.Num("OS-6", "failMiBps")))
-	var rd, wr float64
+	var rd, wr, written float64
+	wrSecs := math.MaxFloat64
 	good, tputWhy := len(f.Throughput) > 0, f.ThroughputWhy
 	var notes []string
-	var errs uint64
+	var rdCalls, rdBad, wrCalls, wrBad uint64
+	cut := false
 	for _, t := range f.Throughput {
 		if t == nil || t.Error != "" || !t.Complete {
 			good = false
@@ -909,7 +997,9 @@ func (e evaluator) objectStore() []res {
 			}
 			continue
 		}
-		rd, wr, errs = rd+t.ReadMiBps, wr+t.WriteMiBps, errs+t.Errors
+		rd, wr, written = rd+t.ReadMiBps, wr+t.WriteMiBps, written+t.WriteMiBps*t.WriteSeconds
+		rdCalls, rdBad, wrCalls, wrBad = rdCalls+t.ReadCalls, rdBad+t.ReadErrors, wrCalls+t.WriteCalls, wrBad+t.WriteErrors
+		wrSecs, cut = min(wrSecs, t.WriteSeconds), cut || t.WriteCapped
 		if t.FirstError != "" && len(notes) == 0 {
 			notes = append(notes, "Some calls failed. First error: "+t.FirstError)
 		}
@@ -924,22 +1014,49 @@ func (e evaluator) objectStore() []res {
 		}
 		fix := "Add storage nodes or faster disks, raise the store's chunk size to 10 MiB or more, and check the network between the cluster and the store."
 		secs := float64(e.Run.ObjectStorage.ThroughputSeconds)
+		// A rate made of what happened to get through is no good when calls
+		// keep failing, so the limit for errors applies here as well.
+		failing := func(x *res, bad, calls uint64) {
+			if calls == 0 || bad == 0 {
+				return
+			}
+			pct := 100 * float64(bad) / float64(calls)
+			x.Notes = append(x.Notes, fmt.Sprintf("%d of %d transfers failed.", bad, calls))
+			if lim := e.Num("OS-7", "failErrorPercent"); pct > lim {
+				x.Status, x.OtherCause = fail, true
+				x.Fix = "Look in the object store's logs for throttling or overload."
+				x.Notes = append(x.Notes, fmt.Sprintf("That is more than the %s%% that OS-7 allows, so the speed says little.", n(lim)))
+			}
+		}
 		x := r("OS-5", "Read throughput", highGood(rd, e.Num("OS-5", "passMiBps"), e.Num("OS-5", "failMiBps")), n(math.Round(rd))+c, needR, fix, append(append([]string{}, notes...), "Reads may have been served from the store's memory, so disks could be slower.")...)
 		e.speed(&x)
+		e.val(&x, "MiBps", rd, e.Num("OS-5", "passMiBps"))
 		if rd == 0 { // nothing worked, which is not a matter of speed
-			x.Status = fail
+			x.Status, x.OtherCause = fail, true
 		}
+		failing(&x, rdBad, rdCalls)
 		e.short(&x, secs)
 		add(x)
 		x = r("OS-6", "Write throughput", highGood(wr, e.Num("OS-6", "passMiBps"), e.Num("OS-6", "failMiBps")), n(math.Round(wr))+c, needW, fix, notes...)
 		e.speed(&x)
+		e.val(&x, "MiBps", wr, e.Num("OS-6", "passMiBps"))
 		if wr == 0 {
-			x.Status = fail
+			x.Status, x.OtherCause = fail, true
+		}
+		failing(&x, wrBad, wrCalls)
+		// A fast store reaches the cap on written data before the time is up.
+		// That still counts as a full test if it took in as much as a full one
+		// at the passing speed.
+		if cut {
+			x.Notes = append(x.Notes, fmt.Sprintf("Writing stopped at the share of data that run.objectStorage.maxWriteGiB (%s) allows.", n(e.Run.ObjectStorage.MaxWriteGiB)))
+			if written < e.Num("OS-6", "passMiBps")*e.Num("OS-6", "minDurationSeconds") {
+				secs = min(secs, wrSecs)
+			}
 		}
 		e.short(&x, secs)
 		add(x)
 	} else {
-		if why == "" || ok {
+		if why == "" || ok && d.Error == "" {
 			why = tputWhy
 		}
 		if why == "" {
@@ -972,7 +1089,9 @@ func (e evaluator) objectStore() []res {
 		}
 		add(r("OS-10", "Free capacity", unknown, blank, need, "Set "+strings.Join(set, " and ")+"."))
 	} else {
-		add(r("OS-10", "Free capacity", highGood(a.FreeCapacityGiB/exp, pm, fm), fmt.Sprintf("Answered: %s GiB free for %s GiB of data, %s times", n(a.FreeCapacityGiB), n(exp), n(a.FreeCapacityGiB/exp)), need, "Add capacity. Old versions are kept for about two weeks, so storage use is higher than the data size."))
+		x := r("OS-10", "Free capacity", highGood(a.FreeCapacityGiB/exp, pm, fm), fmt.Sprintf("Answered: %s GiB free for %s GiB of data, %s times", n(a.FreeCapacityGiB), n(exp), n(a.FreeCapacityGiB/exp)), need, "Add capacity. Old versions are kept for about two weeks, so storage use is higher than the data size.")
+		e.val(&x, "timesExpectedData", a.FreeCapacityGiB/exp, pm)
+		add(x)
 	}
 	switch {
 	case !ok || d.ListError != "":
@@ -998,6 +1117,7 @@ func (e evaluator) objectStore() []res {
 		s := lowGood(d.RTT.P50, e.Num("OS-12", "p50PassMs"), e.Num("OS-12", "p50FailMs"))
 		x := r("OS-12", "Object store location", s, fmt.Sprintf("Round trip p50 %s ms, p99 %s ms", n(d.RTT.P50), n(d.RTT.P99)), need, "Use an object store in the same site as the cluster.")
 		e.speed(&x)
+		e.val(&x, "p50Ms", d.RTT.P50, e.Num("OS-12", "p50PassMs"))
 		if a.SameSite == "" && x.Status != fail {
 			x.Status, x.Fix = unknown, "Set answers.objectStorage.sameSite."
 			x.Measured += ", but not stated whether it is in the same site"
@@ -1076,8 +1196,13 @@ func (e evaluator) kubernetes() []res {
 	if k == nil {
 		unk("K8-2", "Node and system pod health", need)
 	} else {
-		x := r("K8-2", "Node and system pod health", pass, fmt.Sprintf("%d node(s) Ready, %d system pods running", len(k.Nodes), len(k.SystemPods)), need, "Fix the cluster before the install.")
+		looked := 0
+		x := r("K8-2", "Node and system pod health", pass, "", need, "Fix the cluster before the install.")
 		for _, nd := range k.Nodes {
+			if !e.Bool("K8-2", "allNodes") && !nd.Selected {
+				continue
+			}
+			looked++
 			if !nd.Ready {
 				x.Status = fail
 				x.Notes = append(x.Notes, "Node "+nd.Name+" is not Ready.")
@@ -1100,6 +1225,7 @@ func (e evaluator) kubernetes() []res {
 				x.Notes = append(x.Notes, "No system pods were found. Check checks.K8-2.thresholds.systemNamespaces.")
 			}
 		}
+		x.Measured = fmt.Sprintf("%d node(s) Ready, %d system pods running", looked, len(k.SystemPods))
 		if x.Status != pass {
 			x.Measured = "Problems found"
 			if x.Status == unknown {
@@ -1130,6 +1256,10 @@ func (e evaluator) kubernetes() []res {
 	// K8-4
 	need = "Can create custom resource definitions, cluster roles, bindings and namespaces"
 	switch {
+	case k != nil && k.RightsKnown && len(k.RightsMissing) == 0 && k.RightsMayNotGrant:
+		add(r("K8-4", "Installer's rights", e.policy("K8-4", "mayNotGrant"), "Can create all of them, but may not be allowed to hand out the rights in the operator's cluster role", need,
+			"Run the install as a cluster administrator, or give the installer the verbs escalate and bind on cluster roles.",
+			"Kubernetes refuses a new cluster role that holds rights its creator does not have. To find out, send the operator chart's output through kubectl apply --dry-run=server as the installer."))
 	case k != nil && k.RightsKnown && len(k.RightsMissing) == 0:
 		add(r("K8-4", "Installer's rights", pass, "All present", need, ""))
 	case k != nil && k.RightsKnown:
@@ -1164,6 +1294,9 @@ func (e evaluator) kubernetes() []res {
 	switch {
 	case k == nil:
 		unk("K8-6", "Certificates", need)
+	case e.Inputs.TLSSecret != "" && k.TLSSecretFound && e.Inputs.V1CRD == config.Yes && !k.CertManager:
+		add(r("K8-6", "Certificates", e.policy("K8-6", "v1CRDWithoutCertManager"), "TLS secret "+e.Inputs.TLSSecret+" found, but cert-manager is not usable: "+k.CertManagerWhy, need,
+			"Install cert-manager, or give the operator chart a certificate of its own for its webhook.", "The v1 custom resource comes with a webhook, and by default the operator chart gets that certificate from cert-manager."))
 	case e.Inputs.TLSSecret != "" && k.TLSSecretFound:
 		add(r("K8-6", "Certificates", pass, "TLS secret "+e.Inputs.TLSSecret+" found", need, ""))
 	case k.CertUnknown && !k.CertIssued:
@@ -1172,8 +1305,10 @@ func (e evaluator) kubernetes() []res {
 		add(r("K8-6", "Certificates", unknown, "Not checked, because the test pods could not be set up", need, "Fix that and run again."))
 	case e.Inputs.TLSSecret != "" && !k.CertIssued:
 		add(r("K8-6", "Certificates", fail, "TLS secret "+e.Inputs.TLSSecret+" could not be used: "+k.TLSSecretErr, need, "Create the secret in the instance namespace."))
+	case k.CertIssued && k.CertIssuer == "":
+		add(r("K8-6", "Certificates", unknown, "cert-manager works, but your issuer was not tested, because none is named", need, "Set inputs.certificateIssuer.", "The test certificate came from a temporary self-signed issuer."))
 	case k.CertIssued:
-		add(r("K8-6", "Certificates", pass, "cert-manager issued a test certificate", need, ""))
+		add(r("K8-6", "Certificates", pass, "cert-manager issued a test certificate from "+k.CertIssuer, need, ""))
 	case !k.CertManager:
 		add(r("K8-6", "Certificates", fail, "cert-manager is not usable: "+k.CertManagerWhy, need, "Install cert-manager, or name your own certificate in inputs.tlsSecret."))
 	default:
@@ -1223,6 +1358,7 @@ func (e evaluator) kubernetes() []res {
 			}
 		}
 		x := r("K8-8", "Clock agreement between nodes", lowGood(worstMs, pm, fm), fmt.Sprintf("Largest difference %s ms, between %s", n(worstMs), who), need, "Point every node at the same time servers and check that time sync is running.")
+		e.val(&x, "differenceMs", worstMs, pm)
 		if gaps || who == "" {
 			x.Status, x.Notes = worst(x.Status, unknown), []string{"Some pairs of nodes could not be compared."}
 		}
@@ -1253,9 +1389,67 @@ func (e evaluator) beyond(id string) string {
 	return "Far too slow"
 }
 
+// val records a number the check was rated on, and whether it misses the
+// passing limit. An accepted warning is tied to these numbers.
+func (e evaluator) val(x *res, name string, v, passAt float64) {
+	better, ok := config.Measures[x.ID][name]
+	if !ok {
+		panic("config.Measures lacks " + x.ID + " " + name)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) { // not a number anyone can accept
+		x.OtherCause = true
+		return
+	}
+	out := v > passAt
+	if better == config.HigherIsBetter {
+		out = v < passAt
+	}
+	x.Values = append(x.Values, report.Value{Name: name, Value: v, Outside: out})
+}
+
+// placement rates whether the nodes meant for Materialize can take its pods.
+func (e evaluator) placement(ran int, need string) res {
+	f := e.f
+	x := r("IN-11", "Node selector and tolerations", pass, "", need, "")
+	selected, open := 0, false
+	for _, nd := range f.Kube.Nodes {
+		if nd.Selected {
+			selected++
+		}
+		if nd.Unusable != "" {
+			x.Status = worst(x.Status, e.policy(x.ID, "unusableNode"))
+			x.Fix = "Make these nodes usable, or correct inputs.nodeSelector and inputs.tolerations so that they no longer count."
+			x.Notes = append(x.Notes, "Not tested: "+nd.Name+", "+nd.Unusable+".")
+		}
+		open = open || nd.OpenControlPlane
+	}
+	for _, nd := range f.Kube.Nodes {
+		if nd.LeftOut != "" {
+			x.Notes = append(x.Notes, "Not counted as a Materialize node: "+nd.Name+", "+nd.LeftOut+".")
+		}
+	}
+	x.Measured = fmt.Sprintf("A test pod ran on %d of %d nodes meant for Materialize", ran, selected)
+	if open && e.policy(x.ID, "openControlPlane") != pass {
+		x.Status = worst(x.Status, e.policy(x.ID, "openControlPlane"))
+		x.Measured += ". Its pods could also land on the control plane"
+		x.Fix = strings.TrimSpace(x.Fix + " Set inputs.nodeSelector, and the same selector in the operator chart and for the instance, or taint the control-plane nodes. If Materialize is meant to share them, name them with inputs.nodeSelector.")
+	}
+	switch {
+	case selected == 0:
+		x.Status, x.Fix = fail, "Check the node labels, the taints and the tolerations. To run Materialize on control-plane nodes, name them with inputs.nodeSelector."
+	case f.NodesWhy != "":
+		x.Status, x.Fix = worst(x.Status, unknown), "Fix that and run again."
+		x.Notes = append([]string{"No test pod was started: " + f.NodesWhy + "."}, x.Notes...)
+	case ran < len(f.Nodes):
+		x.Status, x.Fix = fail, "Check the node labels, the taints and the tolerations."
+	}
+	return x
+}
+
 // short keeps a load test that ran for less than its minimum from passing.
 func (e evaluator) short(x *res, seconds float64) {
 	if need := e.Num(x.ID, "minDurationSeconds"); seconds < need*0.99 {
+		e.val(x, "seconds", seconds, need*0.99)
 		if x.Status == pass {
 			x.Status, x.Fix = warn, "Run the test at its full length. Nothing else is wrong so far."
 		}
@@ -1361,8 +1555,14 @@ func (e evaluator) capacity() []res {
 			fits = fits || x.FreeCPU >= maxCPU && x.FreeMiB >= maxMem
 			archs[x.Arch]++
 		}
-		add(r("ND-1", "Memory for each vCPU", highGood(low, pg, fg), fmt.Sprintf("Lowest is %s GiB for each vCPU, on %s", n(low), who), n1, "Use nodes with more memory for each vCPU."))
-		if maxCPU == 0 {
+		x := r("ND-1", "Memory for each vCPU", highGood(low, pg, fg), fmt.Sprintf("Lowest is %s GiB for each vCPU, on %s", n(low), who), n1, "Use nodes with more memory for each vCPU.")
+		e.val(&x, "GiBPerVCPU", low, pg)
+		add(x)
+		if f.Kube.PodsErr != "" {
+			why = "free capacity is unknown, because " + f.Kube.PodsErr
+			unk("ND-2", "Largest cluster fits on one node", n2)
+			unk("ND-3", "Room for an upgrade", n3)
+		} else if maxCPU == 0 {
 			add(r("ND-2", "Largest cluster fits on one node", unknown, "No planned clusters given", n2, noPlan))
 			add(r("ND-3", "Room for an upgrade", unknown, "No planned clusters given", n3, noPlan))
 		} else {
@@ -1376,6 +1576,7 @@ func (e evaluator) capacity() []res {
 			m2 := min(freeCPU/cpu, freeMem/mem)
 			s = highGood(m2, pm, fm)
 			x := r("ND-3", "Room for an upgrade", s, fmt.Sprintf("%s times: %s CPUs and %s GiB free, for a plan of %s CPUs and %s GiB", n(m2), n(math.Floor(freeCPU)), n(math.Floor(freeMem/1024)), n(cpu), n(math.Ceil(mem/1024))), n3, "Add nodes. An upgrade without downtime runs two copies for a short time.")
+			e.val(&x, "timesPlan", m2, pm)
 			if s == warn && e.Inputs.RolloutMethod == "zero-downtime" {
 				x.Status = fail
 				x.Notes = append(x.Notes, "The planned rollout method is zero downtime, which needs the full amount.")
@@ -1385,10 +1586,12 @@ func (e evaluator) capacity() []res {
 		// ND-4
 		cnt := float64(len(t))
 		s := highGood(cnt, e.Num("ND-4", "passNodes"), e.Num("ND-4", "warnNodes"))
-		x := r("ND-4", "Number of nodes", s, fmt.Sprintf("%d node(s)", len(t)), n4, "Add nodes on separate physical hosts.")
+		x = r("ND-4", "Number of nodes", s, fmt.Sprintf("%d node(s)", len(t)), n4, "Add nodes on separate physical hosts.")
+		e.val(&x, "nodes", cnt, e.Num("ND-4", "passNodes"))
 		switch e.Answers.Kubernetes.SeparatePhysicalHosts {
 		case config.No:
 			x.Status = worst(x.Status, e.policy("ND-4", "sharedPhysicalHost"))
+			x.OtherCause = true
 			x.Measured += ", some on the same physical host"
 		case "":
 			if len(t) > 1 {
@@ -1426,13 +1629,14 @@ func (e evaluator) capacity() []res {
 		add(r("ND-5", "Real CPU and memory", unknown, "Not measured: "+w, n5, "Fix that and run again."))
 	default:
 		x := r("ND-5", "Real CPU and memory", lowGood(steal, ps, fs), fmt.Sprintf("Highest CPU steal %s%%", n(math.Round(steal*100)/100)), n5, "Reserve all CPU and memory for these machines in the hypervisor.")
+		e.val(&x, "stealPercent", steal, ps)
 		kind := map[string]string{"bare-metal": "answered: bare metal", "vm-full-reservation": "answered: virtual machines with full reservations"}[mt]
 		if mt == "" && !virtual {
 			kind = "no sign of virtualization"
 		}
 		if mt == "bare-metal" && virtual {
 			x.Notes = append(x.Notes, "The answer says bare metal, but at least one node looks like a virtual machine.")
-			x.Status = worst(x.Status, warn)
+			x.Status, x.OtherCause = worst(x.Status, warn), true
 		}
 		if kind == "" {
 			x.Status, kind = worst(x.Status, unknown), "virtual machines, not stated whether CPU and memory are reserved"
@@ -1528,6 +1732,7 @@ func (e evaluator) swap() []res {
 			x.Status, x.Measured, x.Fix = worst(s, x.Status), node+": "+m, fix
 		}
 	}
+	lowTimes, lowIOPS, highP99 := math.MaxFloat64, math.MaxFloat64, -1.0
 	swapFix := "Set up swap on a local NVMe disk on each Materialize node, and let the kubelet use it."
 	for _, x := range e.f.Nodes {
 		if x.Facts == nil {
@@ -1548,6 +1753,7 @@ func (e evaluator) swap() []res {
 		case total == 0:
 			put(1, fail, x.Name, "no swap is set up", swapFix)
 			put(2, fail, x.Name, "no swap is set up", swapFix)
+			lowTimes = 0
 		default:
 			for _, s := range d.Swap {
 				kind, w := s.Kind, s.Why
@@ -1571,6 +1777,7 @@ func (e evaluator) swap() []res {
 				put(1, st, x.Name, w, fix)
 			}
 			m := float64(total) / float64(d.MemTotalKiB)
+			lowTimes = min(lowTimes, m)
 			put(2, highGood(m, pr, fr), x.Name, fmt.Sprintf("%s GiB of swap for %s GiB of memory, %s times", n(math.Round(float64(total)/(1<<20)*10)/10), n(math.Round(float64(d.MemTotalKiB)/(1<<20)*10)/10), n(math.Round(m*100)/100)), "Add swap on each node.")
 		}
 		can := d.SwapMax != "" && d.SwapMax != "0"
@@ -1612,6 +1819,7 @@ func (e evaluator) swap() []res {
 			put(6, unknown, x.Name, "not measured, "+s.Skipped, "Fix swap first (SW-2 to SW-4) and run again, or set run.swap.method to path.")
 		default:
 			st := worst(highGood(s.IOPS, num("passIOPS"), num("failIOPS")), lowGood(s.Latency.P99, num("p99PassMs"), num("p99FailMs")))
+			lowIOPS, highP99 = min(lowIOPS, s.IOPS), max(highP99, s.Latency.P99)
 			m := fmt.Sprintf("%s IOPS, and p99 %s ms with %d threads", n(math.Round(s.IOPS)), n(s.Latency.P99), s.Threads)
 			if a := &acc[5]; st == fail {
 				st = e.policy("SW-6", "tooSlow")
@@ -1640,6 +1848,13 @@ func (e evaluator) swap() []res {
 			m = strings.Join(diffs, ", ")
 		}
 		put(7, st, x.Name, m, "Set these on every Materialize node with sysctl, and make them survive a reboot.")
+	}
+	if lowTimes != math.MaxFloat64 {
+		e.val(&acc[1], "timesMemory", lowTimes, pr)
+	}
+	if highP99 >= 0 {
+		e.val(&acc[5], "IOPS", lowIOPS, num("passIOPS"))
+		e.val(&acc[5], "p99Ms", highP99, num("p99PassMs"))
 	}
 	t := e.targets()
 	with := 0
@@ -1773,6 +1988,7 @@ func (e evaluator) network() []res {
 		} else {
 			x := r("NW-3", "Bandwidth between nodes", highGood(low, pb, fb), fmt.Sprintf("Lowest %s Gbit/s, %s", n(low), lowPair), need3, "Use a faster network between the nodes, and check link speeds and network plugin settings.", "Each node was tested against one other node. OS-5 and OS-6 cover speed to the object store.")
 			e.speed(&x)
+			e.val(&x, "Gbps", low, pb)
 			if gaps {
 				x.Status = worst(x.Status, unknown)
 			}
@@ -1787,6 +2003,7 @@ func (e evaluator) network() []res {
 			s := lowGood(high, pl, fl)
 			x := r("NW-4", "Round trip between nodes", s, fmt.Sprintf("Slowest p99 %s ms, p50 %s ms, %s", n(high), n(high50), highPair), need4, "Keep all Materialize nodes in one site, on the same network.")
 			e.speed(&x)
+			e.val(&x, "p99Ms", high, pl)
 			if a.SameSiteNodes == "" && x.Status != fail {
 				x.Status, x.Fix = unknown, "Set answers.network.sameSiteNodes."
 				x.Measured += ", but not stated whether all nodes are in one site"
@@ -1803,6 +2020,7 @@ func (e evaluator) network() []res {
 	need = fmt.Sprintf("Both certificates validate and last more than %s days", n(days))
 	x = r("NW-5", "Certificates", pass, "", need, "")
 	var parts []string
+	fewest := math.MaxFloat64
 	cert := func(what string, has bool, rc *probe.Reach, mode string) {
 		switch {
 		case !has || rc == nil:
@@ -1818,11 +2036,12 @@ func (e evaluator) network() []res {
 			parts = append(parts, what+": not reached")
 			x.Fix = "Fix the connection and run again."
 		case !rc.TLS:
-			x.Status = worst(x.Status, e.policy("NW-5", "plaintext"))
+			x.Status, x.OtherCause = worst(x.Status, e.policy("NW-5", "plaintext")), true
 			parts = append(parts, what+": the connection is not encrypted")
 			x.Fix = "Turn on TLS."
 		default:
 			left := rc.CertExpiry.Sub(f.Now).Hours() / 24
+			fewest = min(fewest, left)
 			p := what + ": valid until " + rc.CertExpiry.Format("2006-01-02")
 			if left < days {
 				x.Status = worst(x.Status, warn)
@@ -1830,7 +2049,11 @@ func (e evaluator) network() []res {
 			}
 			if !rc.Verified {
 				p = what + ": encrypted, but sslmode=" + mode + " does not check the certificate"
-				x.Notes = append(x.Notes, "sslmode=verify-full would also prove that the database is the right one.")
+				if s := e.policy("NW-5", "unverified"); s != pass {
+					x.Status, x.OtherCause = worst(x.Status, s), true
+					x.Fix = strings.TrimSpace(x.Fix + " Use sslmode=verify-full, with your CA in ca-bundle.pem if it is private.")
+				}
+				x.Notes = append(x.Notes, "Nobody knows yet whether this certificate would be accepted. sslmode=verify-full also proves that the database is the right one.")
 			}
 			parts = append(parts, p)
 		}
@@ -1845,6 +2068,9 @@ func (e evaluator) network() []res {
 	}
 	cert("Database", f.Has.MetadataURL, dbr, mode)
 	cert("Object store", f.Has.ObjectStoreURL, s3r, "")
+	if fewest != math.MaxFloat64 {
+		e.val(&x, "daysLeft", fewest, days)
+	}
 	x.Measured = strings.Join(parts, ". ")
 	if f.Has.CABundle && strings.HasPrefix(mode, "verify-") {
 		x.Notes = append(x.Notes, "The CA bundle was used for the database too. Confirm with Materialize how your version is told to trust a private CA for the metadata database.")

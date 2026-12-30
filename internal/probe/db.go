@@ -31,6 +31,7 @@ type DBStep struct {
 	FirstError     string        `json:"firstError,omitempty"`
 	Connections    int           `json:"connections"`
 	Complete       bool          `json:"complete"`
+	Capped         bool          `json:"capped"` // stopped at the limit on written data
 }
 
 // Within reports whether the step stayed inside h.
@@ -40,14 +41,20 @@ func (s DBStep) Within(h Hold) bool {
 }
 
 type DBResult struct {
-	Reach          Reach         `json:"reach"`
-	SSLMode        string        `json:"sslMode"`
-	Version        int           `json:"version"`
-	VersionText    string        `json:"versionText"`
-	IsStandby      bool          `json:"isStandby"`
-	MaxConnections int           `json:"maxConnections"`
-	Reserved       int           `json:"reserved"`
-	OtherConns     int           `json:"otherConns"`
+	Reach          Reach  `json:"reach"`
+	SSLMode        string `json:"sslMode"`
+	Version        int    `json:"version"`
+	VersionText    string `json:"versionText"`
+	IsStandby      bool   `json:"isStandby"`
+	MaxConnections int    `json:"maxConnections"`
+	Reserved       int    `json:"reserved"`
+	OtherConns     int    `json:"otherConns"`
+	// Limits set on this user and this database, or -1 for none, with the
+	// sessions that already count towards them.
+	UserLimit      int           `json:"userLimit"`
+	UserConns      int           `json:"userConns"`
+	DatabaseLimit  int           `json:"databaseLimit"`
+	DatabaseConns  int           `json:"databaseConns"`
 	Fsync          string        `json:"fsync"`
 	SyncCommit     string        `json:"syncCommit"`
 	OtherDatabases []string      `json:"otherDatabases"`
@@ -57,8 +64,21 @@ type DBResult struct {
 	CreateError    string        `json:"createError,omitempty"`
 	RTT            stats.Summary `json:"rtt"`
 	Steps          []DBStep      `json:"steps"`
+	WALBytes       int64         `json:"walBytes"` // write-ahead log during the test, by anyone
 	Error          string        `json:"error,omitempty"`
 	CleanupError   string        `json:"cleanupError,omitempty"`
+}
+
+// Free is how many more connections this user can open to this database.
+func (r *DBResult) Free() int {
+	free := r.MaxConnections - r.Reserved - r.OtherConns
+	if r.UserLimit >= 0 {
+		free = min(free, r.UserLimit-r.UserConns)
+	}
+	if r.DatabaseLimit >= 0 {
+		free = min(free, r.DatabaseLimit-r.DatabaseConns)
+	}
+	return free
 }
 
 // dbConfig parses the URL and applies the CA bundle.
@@ -186,21 +206,34 @@ func RunDB(ctx context.Context, s *Secrets, spec Spec, logf func(string, ...any)
 	return
 }
 
+// sessions picks out client sessions. PostgreSQL hides the kind of a session
+// that belongs to another user, unless this one has pg_read_all_stats. It does
+// show the user and database, which background processes lack. The few others
+// that have both, such as replication workers, are counted too, so that a doubt
+// makes the result look worse and never better.
+const sessions = `(SELECT * FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND
+	(backend_type = 'client backend' OR backend_type IS NULL AND usesysid IS NOT NULL AND datid IS NOT NULL)) s`
+
 func (r *DBResult) facts(ctx context.Context, c *pgx.Conn) error {
 	err := c.QueryRow(ctx, `SELECT current_setting('server_version_num')::int, current_setting('server_version'),
 		pg_is_in_recovery(), current_setting('max_connections')::int,
 		current_setting('superuser_reserved_connections')::int + coalesce(current_setting('reserved_connections', true), '0')::int,
 		current_setting('fsync'), current_setting('synchronous_commit'),
-		(SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' AND pid <> pg_backend_pid())::int`).
-		Scan(&r.Version, &r.VersionText, &r.IsStandby, &r.MaxConnections, &r.Reserved, &r.Fsync, &r.SyncCommit, &r.OtherConns)
+		(SELECT count(*) FROM `+sessions+`)::int,
+		(SELECT count(*) FROM `+sessions+` WHERE usename = current_user)::int,
+		(SELECT count(*) FROM `+sessions+` WHERE datname = current_database())::int,
+		(SELECT CASE WHEN rolsuper THEN -1 ELSE rolconnlimit END FROM pg_roles WHERE rolname = current_user),
+		(SELECT CASE WHEN (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) THEN -1 ELSE datconnlimit END
+			FROM pg_database WHERE datname = current_database())`).
+		Scan(&r.Version, &r.VersionText, &r.IsStandby, &r.MaxConnections, &r.Reserved, &r.Fsync, &r.SyncCommit,
+			&r.OtherConns, &r.UserConns, &r.DatabaseConns, &r.UserLimit, &r.DatabaseLimit)
 	if err != nil {
 		return err
 	}
 	if r.OtherDatabases, err = names(ctx, c, `SELECT datname::text FROM pg_database WHERE NOT datistemplate AND datname <> current_database() ORDER BY 1`); err != nil {
 		return err
 	}
-	if r.OtherUsers, err = names(ctx, c, `SELECT DISTINCT usename::text FROM pg_stat_activity
-		WHERE backend_type = 'client backend' AND usename <> current_user ORDER BY 1`); err != nil {
+	if r.OtherUsers, err = names(ctx, c, `SELECT DISTINCT usename::text FROM `+sessions+` WHERE usename <> current_user ORDER BY 1`); err != nil {
 		return err
 	}
 	if r.Existing, err = names(ctx, c, `SELECT nspname::text FROM pg_namespace WHERE nspname IN ('consensus','tsoracle','storage','adapter') ORDER BY 1`); err != nil {
@@ -262,8 +295,10 @@ func (r *DBResult) load(ctx context.Context, cfg *pgx.ConnConfig, spec Spec, log
 	}
 	r.CanCreate = true
 
-	conns := min(spec.DBRun.Connections, max(1, r.MaxConnections-r.Reserved-r.OtherConns-5))
+	conns := min(spec.DBRun.Connections, max(1, r.Free()-5))
 	l := &loader{cfg: cfg, schema: schema, run: spec.DBRun, conns: conns}
+	l.written = walMeter(ctx, c, spec.DBRun.PayloadBytes, &l.commits)
+	defer func() { r.WALBytes = l.last.Load() }()
 	topRate := spec.DBRate * max(1, spec.DBMultiple)
 	if err := l.prepare(ctx, c, max(int(topRate), 2*conns)); err != nil {
 		r.Error = err.Error()
@@ -280,6 +315,9 @@ func (r *DBResult) load(ctx context.Context, cfg *pgx.ConnConfig, spec Spec, log
 	if ctx.Err() != nil {
 		return
 	}
+	if first.Capped {
+		return
+	}
 	if first.Within(spec.DBHold) {
 		if spec.DBMultiple > 1 {
 			step(topRate, spec.DBRun.RampSeconds)
@@ -288,7 +326,7 @@ func (r *DBResult) load(ctx context.Context, cfg *pgx.ConnConfig, spec Spec, log
 	}
 	// Find what the database does support, so the answer is useful.
 	for f := 0.5; f >= 0.1 && ctx.Err() == nil; f /= 2 {
-		if step(spec.DBRate*f, spec.DBRun.RampSeconds).Within(spec.DBHold) {
+		if st := step(spec.DBRate*f, spec.DBRun.RampSeconds); st.Within(spec.DBHold) || st.Capped {
 			return
 		}
 	}
@@ -300,6 +338,43 @@ type loader struct {
 	run    config.DBRun
 	conns  int
 	free   chan *shard
+
+	written func(context.Context) int64 // log written since the test began
+	last    atomic.Int64
+	commits atomic.Int64
+}
+
+// walPerCommit is the log one commit takes besides its data.
+const walPerCommit = 400
+
+// EstimateDBWrite is how much write-ahead log the database test will cause.
+func EstimateDBWrite(rate, multiple float64, run config.DBRun) float64 {
+	commits := rate*float64(run.DurationSeconds) + rate*multiple*float64(run.RampSeconds)
+	return min(commits*float64(run.PayloadBytes+walPerCommit), run.MaxWriteGiB*(1<<30))
+}
+
+// walMeter measures how far the write-ahead log has moved. Other users of the
+// server add to it, which can only stop the test sooner. Where the position
+// cannot be read, it is worked out from the number of commits.
+func walMeter(ctx context.Context, c *pgx.Conn, payload int, commits *atomic.Int64) func(context.Context) int64 {
+	pos := func(ctx context.Context) (n int64, err error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		err = c.QueryRow(ctx, `SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), '0/0')::bigint`).Scan(&n)
+		return
+	}
+	start, err := pos(ctx)
+	broken := err != nil
+	return func(ctx context.Context) int64 {
+		if !broken {
+			now, err := pos(ctx)
+			if err == nil {
+				return now - start
+			}
+			broken = ctx.Err() == nil
+		}
+		return commits.Load() * int64(payload+walPerCommit)
+	}
 }
 
 type shard struct {
@@ -405,6 +480,7 @@ func (l *loader) step(ctx context.Context, rate float64, d time.Duration) DBStep
 				default:
 					sh.seq++
 					done.Add(1)
+					l.commits.Add(1)
 					if sh.seq%truncateEvery == 0 {
 						if _, err := c.Exec(ectx, "truncate", sh.name, sh.seq); err != nil {
 							note(err)
@@ -421,9 +497,29 @@ func (l *loader) step(ctx context.Context, rate float64, d time.Duration) DBStep
 	}
 	t0 = time.Now()
 	close(start)
+	var capped atomic.Bool
+	mctx, stopMeter := context.WithCancel(ctx)
+	metered := make(chan struct{})
+	go func() {
+		defer close(metered)
+		for {
+			// The connection is used by nobody else until this goroutine ends.
+			w := l.written(ctx)
+			l.last.Store(w)
+			if float64(w) >= l.run.MaxWriteGiB*(1<<30) {
+				capped.Store(true)
+				return
+			}
+			select {
+			case <-mctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+		}
+	}()
 	tick := time.NewTicker(time.Millisecond)
 	sent := 0.0
-	for ctx.Err() == nil && time.Since(t0) < d {
+	for ctx.Err() == nil && time.Since(t0) < d && !capped.Load() {
 		<-tick.C
 		for due := time.Since(t0).Seconds() * rate; sent < due; sent++ {
 			select {
@@ -439,6 +535,9 @@ func (l *loader) step(ctx context.Context, rate float64, d time.Duration) DBStep
 	for range tokens { // do not work through the backlog
 	}
 	wg.Wait()
+	stopMeter()
+	<-metered
+	st.Capped = capped.Load()
 	st.Seconds, st.Latency, st.Errors = secs, total.Summary(), errs.Load()
 	st.Complete = ctx.Err() == nil
 	for _, m := range minutes {

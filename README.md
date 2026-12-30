@@ -20,7 +20,9 @@ never as a pass.
 - The URLs and credentials that Materialize will use for its metadata database
   and object store
 - About 40 minutes. The load tests write up to 40 GiB of scratch data to the
-  object store and delete it again.
+  object store and delete it again. They also make the database write about
+  7 GiB of write-ahead log, which goes to its replicas and its backup archive.
+  `check-config` prints both amounts for your settings.
 
 Run it when nothing important depends on the database or object store, because
 the load tests will slow other users down.
@@ -30,17 +32,20 @@ the load tests will slow other users down.
 **1. Build the image and put it in a registry your cluster can reach.**
 
 ```bash
-docker build --build-arg VERSION=0.1.0 -t registry.example.com/materialize/mz-preflight:0.1.0 .
-docker push registry.example.com/materialize/mz-preflight:0.1.0
+docker buildx build --platform linux/amd64 --build-arg VERSION=0.1.0 \
+  -t registry.example.com/materialize/mz-preflight:0.1.0 --push .
 ```
 
-**2. Put the credentials in a Secret,** in the namespace where Materialize will
-run (`inputs.instanceNamespace`). Install the checker in that same namespace. The
-credentials do not pass through Helm.
+Name the platform of the cluster's nodes, not of your own machine. An image
+built on a Mac without it does not start on amd64 nodes. For a cluster that has
+both, use `--platform linux/amd64,linux/arm64`.
+
+**2. Create a namespace for the checker and put the credentials in a Secret
+there.** The credentials do not pass through Helm.
 
 ```bash
-kubectl create namespace materialize-environment
-kubectl -n materialize-environment create secret generic mz-preflight \
+kubectl create namespace mz-preflight
+kubectl -n mz-preflight create secret generic mz-preflight \
   --from-file=metadata-database-url \
   --from-file=object-store-url \
   --from-file=license-key \
@@ -52,6 +57,16 @@ kubectl -n materialize-environment create secret generic mz-preflight \
 
 Each name is a file that holds only that value. Leave out any that do not apply.
 To correct one later, delete the Secret and create it again.
+
+Use a namespace that holds nothing else. The checker can start pods in it, and
+whoever can do that can reach every Secret there. For the results to hold for
+Materialize:
+
+- Put the pull secret for the Materialize images in this namespace too.
+- If the namespace where Materialize will run (`inputs.instanceNamespace`) has
+  network policies, quotas or admission rules, give this one the same.
+- If you name an `Issuer` or a TLS secret in the inputs, the Materialize
+  namespace must exist already, because the checker looks for them there.
 
 | Key | Contents |
 |---|---|
@@ -78,23 +93,61 @@ from step 1. The rest has two parts:
 
 ```bash
 helm install preflight ./chart/mz-preflight \
-  --namespace materialize-environment -f my-values.yaml
+  --namespace mz-preflight -f my-values.yaml
 
-kubectl -n materialize-environment wait --for=jsonpath='{.status.ready}'=1 job/preflight-1 --timeout=5m
-kubectl -n materialize-environment logs -f job/preflight-1
+kubectl -n mz-preflight wait --for=jsonpath='{.status.ready}'=1 job/preflight-1 --timeout=5m
+kubectl -n mz-preflight logs -f job/preflight-1
 ```
 
 **5. Save the report.** There are three versions: `report.html`, `report.json`
 and `report.txt`.
 
 ```bash
-kubectl -n materialize-environment get configmap preflight-report \
+kubectl -n mz-preflight get configmap preflight-report \
   -o jsonpath='{.data.report\.html}' > report.html
 ```
 
 After you fix something, run it again with
-`helm upgrade preflight ./chart/mz-preflight --namespace materialize-environment -f my-values.yaml`.
+`helm upgrade preflight ./chart/mz-preflight --namespace mz-preflight -f my-values.yaml`.
 Each run gets its own job: `preflight-2`, `preflight-3` and so on.
+
+The report says IN PROGRESS until the run is over, and names the job it belongs
+to. Check both before you rely on a saved report.
+
+## Run it with Flux
+
+A tool that applies the chart by itself needs three settings that plain Helm
+does not. Argo CD needs only the first.
+
+```yaml
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata: {name: preflight, namespace: mz-preflight}
+spec:
+  interval: 1h
+  timeout: 10m
+  chart:
+    spec:
+      chart: ./chart/mz-preflight
+      sourceRef: {kind: GitRepository, name: self-managed-preflight}
+  install: {disableWaitForJobs: true}
+  upgrade: {disableWaitForJobs: true}
+  values:
+    runId: run-1
+    # ... and your own values
+```
+
+- **`runId`** names the run. Without it, every upgrade starts a new load test,
+  including upgrades that Flux repeats on its own. With it, a new run starts only
+  when you change it, for example to `run-2`. The job is then `preflight-run-2`.
+- **`disableWaitForJobs`** keeps Flux from waiting for the job. Its default limit is
+  5 minutes and a run takes about 40, so it would report a failure and might start
+  over.
+- **`failJobWhenNotReady`** should stay off, because the report has the answer.
+
+A Kubernetes job cannot be changed once it exists. If you change the image, the
+resources or another setting of the pod, change `runId` too, or the upgrade is
+refused.
 
 ## Run it with Docker
 
@@ -111,7 +164,7 @@ docker run --rm \
   -v "$PWD/report:/report" \
   registry.example.com/materialize/mz-preflight:0.1.0 run \
     --config /config.yaml --secrets-dir /secrets --kubeconfig /kubeconfig \
-    --namespace materialize-environment \
+    --namespace mz-preflight \
     --image registry.example.com/materialize/mz-preflight:0.1.0 \
     --output-dir /report
 ```
@@ -121,9 +174,14 @@ add `--user "$(id -u)"`. A kubeconfig that calls a helper program to sign in,
 such as a cloud provider's, will not work, because the image contains nothing
 else. Use Helm in that case.
 
-The tests still run inside the cluster, in short-lived pods. Without a
-kubeconfig, only the database and object store are tested, from the machine you
-are on. The rest is reported as not checked, so the answer is NOT READY.
+The tests still run inside the cluster, in short-lived pods. The log starts with
+the cluster and the kubeconfig context in use. The credentials the tests need are
+copied to a Secret in the namespace, which is removed at the end.
+
+If a kubeconfig is there but the cluster cannot be used, the run stops and tests
+nothing. With no kubeconfig at all, only the database and object store are
+tested, from the machine you are on. The rest is reported as not checked, so the
+answer is NOT READY.
 
 The exit code is 0 for ready, 2 for not ready and 1 if the checker itself
 failed.
@@ -150,8 +208,18 @@ this and run again:
 config:
   verdict:
     acceptedWarnings:
-      - {check: DB-6, customer: "Name", materialize: "Name", note: "larger disk arrives in March"}
+      - check: DB-6
+        customer: "Name"
+        materialize: "Name"
+        limits: {diskGiB: 150}
+        note: "larger disk arrives in March"
 ```
+
+An acceptance covers what was agreed and nothing worse. If the warning is about a
+number, `limits` holds the worst value both people accept, and a later run that is
+worse warns again. If a speed is marked "far slower than recommended", the
+entry also needs `farTooSlow: true`. The report prints the lines to use under each
+warning.
 
 ## Let an AI agent run it
 
@@ -192,6 +260,7 @@ config:
       onFail: {production: warn}         # count a failure as a warning
   run:
     database: {durationSeconds: 60}      # a shorter test
+    probe: {cpuLimit: "2"}               # if a quota or policy demands a CPU limit
 ```
 
 Limits on speed are recommendations that we are still confirming on more on-prem
@@ -216,6 +285,23 @@ config:
 `tooSlow` covers speed only. Anything else wrong in these checks still fails, such
 as commits that return errors, an object store call that takes over 10 seconds, or
 nodes in different sites.
+
+Some other settings that sites often need:
+
+- **Nodes.** `inputs.nodeSelector` and `inputs.tolerations` say where Materialize
+  will run. Without a selector, control-plane nodes are left out, and IN-11 warns
+  if Materialize's pods could still land there. A chosen node that cannot be used
+  now fails IN-11.
+- **A monitoring user** in the database: list it in
+  `checks.DB-12.thresholds.ignoreUsers`.
+- **A service mesh.** Put the annotation or label that turns the proxy off in the chart's
+  `podAnnotations` or `podLabels`. They are added to the test pods too.
+- **No cluster role allowed.** Set `rbac.clusterWide: false`. The database and the
+  object store are still tested. What needs the node list is not checked.
+- **A bucket that keeps old versions.** If the credentials cannot remove them, the
+  load tests are skipped. Supply the restore credentials, or set
+  `run.objectStorage.leaveOldVersions: true` to leave up to 40 GiB to your lifecycle
+  rules.
 
 Two safeguards apply. A setting that does not exist is an error, so a typo cannot
 silently leave a default in place. And the report lists every limit, rule and
@@ -254,21 +340,29 @@ mirrored base images.
 
 ## What it does to your environment
 
-**In the cluster** it creates test pods and one Secret in its own namespace, and
-a test certificate if cert-manager is installed. All are removed at the end. The
+**In the cluster** it creates test pods in its own namespace, and a test
+certificate if cert-manager is installed. A certificate from an `Issuer` is made in
+the namespace of that `Issuer`. With Docker it also creates one Secret. All are
+removed at the end. The
 pods run without root, extra privileges or host access. The one exception is
 `run.swap.method: path`, which mounts the host directory you name.
 
 **In the database** it creates one schema named `mz_preflight_` plus a run ID, and
-drops it at the end. It does not read or change any other table.
+drops it at the end. It does not read or change any other table. The test stops if
+the server has written 40 GiB of write-ahead log since it began
+(`run.database.maxWriteGiB`).
 
-**In the object store** it writes only under `mz_preflight_` plus a run ID, inside
+**In the object store** it writes only under `mz-preflight-` plus a run ID, inside
 the path you gave. It deletes what it wrote, old versions included if the key
 allows it. It does not change bucket settings.
 
-**Rights:** in its own namespace, it can manage pods, secrets, config maps and
-certificates. Across the cluster it can only list nodes and pods, look up
-namespaces, and ask what the installer is allowed to do. It cannot read secrets.
+**Rights:** in its own namespace, the chart lets it manage pods and certificates,
+write its report, and delete the Secret of its test certificate. Across the cluster
+it can only list nodes and pods, look up namespaces, and ask what the installer is
+allowed to do. In the Materialize namespace it can read the one TLS secret you name,
+and create a test certificate if you name an `Issuer`. It has no right to read other
+Secrets directly, but because it can start pods, it could reach any Secret in its own
+namespace. That is why it should have one to itself.
 See [`rbac.yaml`](chart/mz-preflight/templates/rbac.yaml).
 
 **Credentials** are masked in the log and in the report. The report does contain
@@ -280,15 +374,18 @@ with:
 ```bash
 docker run --rm -v "$PWD/secrets:/secrets:ro" \
   registry.example.com/materialize/mz-preflight:0.1.0 cleanup --secrets-dir /secrets
-kubectl -n materialize-environment delete pods,secrets -l preflight.materialize.com/run
+kubectl -n mz-preflight delete pods,secrets -l preflight.materialize.com/run
+kubectl -n mz-preflight delete secret mz-preflight-test-cert --ignore-not-found
+# With cert-manager:
+kubectl -n mz-preflight delete certificates,issuers -l preflight.materialize.com/run
 ```
 
 To remove the checker itself:
 
 ```bash
-helm uninstall preflight --namespace materialize-environment
-kubectl -n materialize-environment delete configmap preflight-report
-kubectl -n materialize-environment delete secret mz-preflight
+helm uninstall preflight --namespace mz-preflight
+kubectl -n mz-preflight delete configmap preflight-report
+kubectl -n mz-preflight delete secret mz-preflight
 ```
 
 ## Limits worth knowing
@@ -310,6 +407,9 @@ kubectl -n materialize-environment delete secret mz-preflight
 go test ./...
 helm lint chart/mz-preflight
 ```
+
+The database test needs a PostgreSQL server without anything of value on it. It is
+skipped unless `PREFLIGHT_TEST_POSTGRES` holds an administrator's URL. CI runs it.
 
 Measuring (`internal/probe`, `internal/cluster`) is separate from rating
 (`internal/evaluate`), so every rule can be tested without a cluster. The

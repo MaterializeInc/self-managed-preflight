@@ -79,14 +79,20 @@ func LoadSecrets(dir string) (*Secrets, error) {
 	return s, nil
 }
 
-// ForProbe returns the secrets a pod needs, keyed by file name. The license
-// key and admin password are only looked at by the coordinator.
-func (s *Secrets) ForProbe() map[string][]byte {
+// Needs lists the secrets each probe gets. A probe that is not named here gets
+// none. The license key and admin password are only looked at by the
+// coordinator.
+var Needs = map[string][]string{
+	"node":         {"metadata-database-url", "object-store-url", "ca-bundle.pem"},
+	"database":     {"metadata-database-url", "ca-bundle.pem"},
+	"object-store": {"object-store-url", "restore-access-key-id", "restore-secret-access-key", "ca-bundle.pem"},
+	"throughput":   {"object-store-url", "restore-access-key-id", "restore-secret-access-key", "ca-bundle.pem"},
+}
+
+// ForProbes returns the secrets that at least one probe needs, by file name.
+func (s *Secrets) ForProbes() map[string][]byte {
 	m := map[string][]byte{}
-	for _, name := range SecretFiles {
-		if name == "license-key" || name == "admin-password" {
-			continue
-		}
+	for _, name := range []string{"metadata-database-url", "object-store-url", "restore-access-key-id", "restore-secret-access-key", "ca-bundle.pem"} {
 		get, _ := s.field(name)
 		if v := get(); v != "" {
 			m[name] = []byte(v)

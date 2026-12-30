@@ -186,9 +186,12 @@ type S3Result struct {
 	FirstFailure      string          `json:"firstFailure,omitempty"`
 	Seconds           float64         `json:"seconds"`
 	Complete          bool            `json:"complete"`
+	Capped            bool            `json:"capped"` // stopped at the limit on written data
 	WrittenBytes      int64           `json:"writtenBytes"`
 	Error             string          `json:"error,omitempty"`
 	CleanupError      string          `json:"cleanupError,omitempty"`
+
+	keepsVersions bool // it does, or that could not be ruled out
 }
 
 type s3Run struct {
@@ -360,6 +363,14 @@ func RunS3(ctx context.Context, s *Secrets, spec Spec, logf func(string, ...any)
 	for _, st := range res.Steps {
 		if !st.OK && st.Name == "write, read, look up and delete one object" {
 			res.Error = "basic calls failed, so speed was not measured"
+			return
+		}
+	}
+	if !spec.S3Run.LeaveOldVersions && res.keepsVersions {
+		// Find out with a few small objects, not after writing gigabytes.
+		if err := r.clean(ctx, r.scratch); err != nil {
+			res.Error = "the load tests were skipped, because the bucket keeps old versions and the ones these tests leave could not be removed: " + err.Error() +
+				". Supply restore credentials that may delete old versions, or set run.objectStorage.leaveOldVersions to true to leave them to the lifecycle rules"
 			return
 		}
 	}
@@ -543,9 +554,11 @@ func (res *S3Result) settings(ctx context.Context, r *s3Run) {
 	}
 	if err != nil {
 		res.VersioningError = err.Error()
+		res.keepsVersions = !isCode(err, "NotImplemented", "MethodNotAllowed")
 	} else if res.VersioningStatus = string(v.Status); v.Status == "" {
 		res.VersioningStatus = "Off"
 	}
+	res.keepsVersions = res.keepsVersions || res.VersioningStatus == "Enabled"
 	if r.restore != nil {
 		if err := r.restoreTest(ctx); err != nil {
 			res.RestoreError = err.Error()
@@ -682,8 +695,13 @@ func (res *S3Result) latency(ctx context.Context, r *s3Run, spec Spec) {
 		}
 		wg.Wait()
 	}
+load:
 	for burst := 0; ctx.Err() == nil && (burst == 0 || time.Since(start) < d); burst++ {
-		for round := 0; round < run.BurstRounds && r.written.Load() < budget; round++ {
+		for round := 0; round < run.BurstRounds; round++ {
+			if r.written.Load() >= budget && calls.Load() > 0 {
+				res.Capped = true
+				break load // waiting out the time would make a short test look like a full one
+			}
 			ok := make([]bool, run.Concurrency)
 			key := func(i int) string { return fmt.Sprintf("%slatency/%d-%d-%d", r.scratch, burst, round, i) }
 			all(func(i int) {
@@ -779,7 +797,11 @@ func parallel[T any](items []T, f func(T)) {
 type ThroughputResult struct {
 	WriteMiBps   float64 `json:"writeMiBps"`
 	ReadMiBps    float64 `json:"readMiBps"`
-	Errors       uint64  `json:"errors"`
+	WriteSeconds float64 `json:"writeSeconds"`
+	WriteCalls   uint64  `json:"writeCalls"` // one for each object
+	WriteErrors  uint64  `json:"writeErrors"`
+	ReadCalls    uint64  `json:"readCalls"`
+	ReadErrors   uint64  `json:"readErrors"`
 	FirstError   string  `json:"firstError,omitempty"`
 	WrittenBytes int64   `json:"writtenBytes"`
 	WriteCapped  bool    `json:"writeCapped"`
@@ -816,11 +838,12 @@ func RunThroughput(ctx context.Context, s *Secrets, spec Spec, index, clients in
 	}
 	var mu sync.Mutex
 	var objs []obj
-	var errs atomic.Uint64
+	var writes, writeErrs, reads, readErrs atomic.Uint64
 	var once sync.Once
-	note := func(err error) {
-		if ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) {
-			errs.Add(1)
+	// note counts an error, unless it only came from the phase being over.
+	note := func(ctx context.Context, n *atomic.Uint64, err error) {
+		if ctx.Err() == nil {
+			n.Add(1)
 			once.Do(func() { res.FirstError = err.Error() })
 		}
 	}
@@ -849,8 +872,9 @@ func RunThroughput(ctx context.Context, s *Secrets, spec Spec, index, clients in
 					return
 				}
 				k := fmt.Sprintf("%s%d-%d", r.scratch, w, i)
+				writes.Add(1)
 				if err := r.multipart(ctx, k, r.data(size), perObject); err != nil {
-					note(err)
+					note(ctx, &writeErrs, err)
 					time.Sleep(100 * time.Millisecond)
 					continue
 				}
@@ -861,7 +885,9 @@ func RunThroughput(ctx context.Context, s *Secrets, spec Spec, index, clients in
 		}()
 	}
 	wg.Wait()
-	res.WriteMiBps = float64(r.written.Load()) / mib / time.Since(t0).Seconds()
+	res.WriteSeconds = time.Since(t0).Seconds()
+	res.WriteMiBps = float64(r.written.Load()) / mib / res.WriteSeconds
+	res.WriteCalls, res.WriteErrors = writes.Load(), writeErrs.Load()
 	if len(objs) == 0 {
 		res.Error = "no large object could be written: " + res.FirstError
 		return
@@ -881,8 +907,11 @@ func RunThroughput(ctx context.Context, s *Secrets, spec Spec, index, clients in
 				o := objs[i%len(objs)]
 				parts := (o.size + partSize - 1) / partSize
 				out, err := r.c.GetObject(rctx, &s3.GetObjectInput{Bucket: r.bucket, Key: &o.key, PartNumber: aws.Int32(int32(mrand.IntN(parts) + 1))})
+				if rctx.Err() == nil || err == nil {
+					reads.Add(1)
+				}
 				if err != nil {
-					note(err)
+					note(rctx, &readErrs, err)
 					time.Sleep(20 * time.Millisecond)
 					continue
 				}
@@ -891,7 +920,7 @@ func RunThroughput(ctx context.Context, s *Secrets, spec Spec, index, clients in
 					read.Add(int64(n))
 					if err != nil {
 						if err != io.EOF {
-							note(err)
+							note(rctx, &readErrs, err)
 						}
 						break
 					}
@@ -902,7 +931,7 @@ func RunThroughput(ctx context.Context, s *Secrets, spec Spec, index, clients in
 	}
 	wg.Wait()
 	res.ReadMiBps = float64(read.Load()) / mib / time.Since(t0).Seconds()
-	res.Errors, res.Complete = errs.Load(), ctx.Err() == nil
+	res.ReadCalls, res.ReadErrors, res.Complete = reads.Load(), readErrs.Load(), ctx.Err() == nil
 	return
 }
 

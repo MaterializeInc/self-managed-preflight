@@ -24,7 +24,7 @@ inputs:
   imagePullSecrets: []          # names of pull secrets in the namespace the checker runs in
   images: []                    # full image list to pull; empty means the standard list for the version
   extraImages: []               # more images to pull, for example your cert-manager mirror
-  nodeSelector: {}              # labels of the nodes Materialize will run on
+  nodeSelector: {}              # labels of the nodes Materialize will run on. Without it, control-plane nodes are left out
   tolerations: []               # Kubernetes tolerations for those nodes
   dedicatedNodes: ""            # yes or no: are the Materialize nodes tainted or dedicated?
   swap: ""                      # on or off
@@ -32,7 +32,7 @@ inputs:
     kind: ""                    # Issuer or ClusterIssuer
     name: ""
   tlsSecret: ""                 # name of an existing TLS secret, instead of an issuer
-  v1CRD: ""                     # yes or no: will the v1 custom resource be installed?
+  v1CRD: ""                     # yes or no: will the v1 custom resource be installed? It needs cert-manager by default
   privateCertificates: ""       # yes or no: is any certificate signed by a private CA?
   hostnames:
     sql: ""
@@ -110,8 +110,12 @@ verdict:
   requireWarningAcceptance: true   # each warning must be accepted by a person on both sides
   notCheckedBlocks: true           # a required check that did not run means not ready
   missingInputBlocks: true         # a missing required input means not ready
+  # An accepted warning covers what was accepted and nothing worse. When a check
+  # warns about a number, the acceptance needs the worst value agreed on. The
+  # report prints the names to use. A speed marked "far too slow" also needs
+  # farTooSlow: true.
   # acceptedWarnings:
-  #   - {check: DB-6, customer: "Name", materialize: "Name", note: "disk grows in March"}
+  #   - {check: DB-6, customer: "Name", materialize: "Name", limits: {diskGiB: 150}, note: "disk grows in March"}
   acceptedWarnings: []
 
 # ---------------------------------------------------------------------------
@@ -130,6 +134,7 @@ run:
     connections: 50             # Materialize's pool size for one process
     payloadBytes: 1024
     isolation: read committed   # matches persist_pg_consensus_read_committed: on
+    maxWriteGiB: 40             # the test stops when the database has written this much write-ahead log
   objectStorage:
     durationSeconds: 900
     concurrency: 32
@@ -141,6 +146,7 @@ run:
     throughputConcurrency: 16   # per node
     throughputSizesMiB: [8, 16, 32, 64]
     maxWriteGiB: 40             # hard cap on scratch data written by one run
+    leaveOldVersions: false     # true runs the load tests even if the old versions they leave cannot be removed
   swap:
     method: auto                # auto (use swap itself), path (scratch file) or off
     path: ""                    # host directory on the swap disk, for method: path
@@ -151,6 +157,9 @@ run:
     cpuRequest: 100m
     memoryRequest: 256Mi
     memoryLimit: 1Gi
+    cpuLimit: ""                # only if a policy or quota demands one: a limit slows the load tests
+    imagePullCPU: 10m           # request and limit of each container that only pulls an image
+    imagePullMemory: 32Mi
 
 # ---------------------------------------------------------------------------
 # Ratings. For every check:
@@ -221,7 +230,18 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {}
+    thresholds:
+      # A node Materialize should run on that cannot be used now, for example
+      # because it is cordoned or has a taint that inputs.tolerations leaves out.
+      unusableNode: fail
+      # No node selector is set, and pods can land on the control plane.
+      openControlPlane: warn
+      # A node with one of these labels belongs to the control plane.
+      controlPlaneLabels:
+        - node-role.kubernetes.io/control-plane
+        - node-role.kubernetes.io/controlplane
+        - node-role.kubernetes.io/master
+        - node-role.kubernetes.io/etcd
   IN-12:
     enabled: true
     required: true
@@ -339,7 +359,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: warn}
-    thresholds: {ignoreDatabases: [postgres]}
+    thresholds: {ignoreDatabases: [postgres], ignoreUsers: []}  # for example a monitoring user
   DB-13:
     enabled: true
     required: true
@@ -421,7 +441,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {restartWindowHours: 24, systemNamespaces: [kube-system], allNodes: true}
+    thresholds: {restartWindowHours: 24, systemNamespaces: [kube-system], allNodes: true}  # allNodes: false looks only at the Materialize nodes
   K8-3:
     enabled: true
     required: true
@@ -431,7 +451,9 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {}
+    # The installer may create cluster roles, but it is not certain that
+    # Kubernetes will let it hand out the rights in the operator's role.
+    thresholds: {mayNotGrant: warn}
   K8-5:
     enabled: true
     required: true
@@ -441,7 +463,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {}
+    thresholds: {v1CRDWithoutCertManager: warn}
   K8-7:
     enabled: true
     required: true
@@ -562,7 +584,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {warnExpiryDays: 30, plaintext: warn}
+    thresholds: {warnExpiryDays: 30, plaintext: warn, unverified: warn}
   NW-6:
     enabled: true
     required: true

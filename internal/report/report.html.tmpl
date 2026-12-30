@@ -7,7 +7,7 @@
 *{box-sizing:border-box}body{margin:0 auto;max-width:1060px;padding:32px 20px 64px;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif}
 h1{font-size:30px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 8px}p{margin:4px 0}.dim{color:var(--dim)}
 .verdict{border:2px solid;border-radius:8px;padding:18px 22px;margin:18px 0}.verdict ul{margin:8px 0 0;padding-left:20px}
-.ready{color:var(--pass)}.not-ready{color:var(--fail)}.verdict ul,.verdict p{color:var(--fg)}
+.ready{color:var(--pass)}.not-ready{color:var(--fail)}.in-progress{color:var(--nc)}.verdict ul,.verdict p{color:var(--fg)}
 .verdict .review{border-left:4px solid var(--warn);padding-left:12px;margin:12px 0;font-weight:600}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--line)}
 th{font-size:13px;color:var(--dim);font-weight:600}td.s{white-space:nowrap;font-weight:700;font-size:13px}td.id{white-space:nowrap;color:var(--dim)}
@@ -16,17 +16,17 @@ th{font-size:13px;color:var(--dim);font-weight:600}td.s{white-space:nowrap;font-
 @media print{body{max-width:none}tr{break-inside:avoid}}
 </style></head><body>
 <h1>Materialize install preflight</h1>
-<p class="dim">{{.Mode}} rules · run {{.RunID}} · {{time .Started}} to {{time .Finished}} · checker {{.Version}}</p>
+<p class="dim">{{.Mode}} rules · run {{.RunID}}{{with .RunName}} ({{.}}){{end}} · {{time .Started}}{{if not .Finished.IsZero}} to {{time .Finished}}{{end}} · checker {{.Version}}</p>
 <div class="verdict {{slug .Verdict}}"><h1>{{.Verdict}}</h1>
 {{if .Ready}}<p>Every required check passed, every required input is present, and every warning has been accepted.</p>
 {{else}}<ul>{{range .Blockers}}<li>{{.}}</li>{{end}}</ul>{{end}}{{with .Review}}<p class="review">{{.}}</p>{{end}}{{with .Caveat}}<p class="more">{{.}}</p>{{end}}</div>
-<div class="scroll"><table><tr><th>Component</th><th>Rating</th><th>Checks</th></tr>
-{{range .Components}}<tr><td>{{.Name}}</td><td class="s {{slug .Rating}}">{{.Rating}}</td><td>{{.Summary}}</td></tr>{{end}}</table></div>
+{{if .Components}}<div class="scroll"><table><tr><th>Component</th><th>Rating</th><th>Checks</th></tr>
+{{range .Components}}<tr><td>{{.Name}}</td><td class="s {{slug .Rating}}">{{.Rating}}</td><td>{{.Summary}}</td></tr>{{end}}</table></div>{{end}}
 {{if .Environment}}<h2>Environment</h2><div class="scroll"><table>{{range .Environment}}<tr><td class="id">{{.Name}}</td><td>{{.Value}}</td></tr>{{end}}</table></div>{{end}}
 {{range .Components}}<h2>{{.Name}}: <span class="{{slug .Rating}}">{{.Rating}}</span></h2>
 <div class="scroll"><table><tr><th>Result</th><th>ID</th><th>Check</th><th>Found</th></tr>
 {{range .Results}}<tr><td class="s {{.Status}}">{{label .Status}}{{if .FarTooSlow}}<br>FAR TOO SLOW{{end}}</td><td class="id">{{.ID}}</td><td>{{.Title}}{{if .Requirement}}<div class="more">Needs: {{.Requirement}}</div>{{end}}</td>
-<td>{{.Measured}}{{range .Notes}}<div class="more">{{.}}</div>{{end}}{{if and .Fix (open .Status)}}<div class="more"><b>What to do:</b> {{.Fix}}</div>{{end}}{{if .AcceptedBy}}<div class="more">Warning accepted by {{.AcceptedBy}}</div>{{end}}</td></tr>
+<td>{{.Measured}}{{range .Notes}}<div class="more">{{.}}</div>{{end}}{{if and .Fix (open .Status)}}<div class="more"><b>What to do:</b> {{.Fix}}</div>{{end}}{{if .AcceptedBy}}<div class="more">Warning accepted by {{.AcceptedBy}}</div>{{end}}{{if .AcceptWith}}<div class="more">If both sides accept this result, the entry needs {{.AcceptWith}}</div>{{end}}</td></tr>
 {{end}}</table></div>{{end}}
 {{if .Changed}}<h2>Settings changed from the defaults</h2><div class="scroll"><table><tr><th>Setting</th><th>Used</th><th>Default</th></tr>
 {{range .Changed}}<tr><td>{{.Setting}}</td><td>{{.Value}}</td><td>{{.Default}}</td></tr>{{end}}</table></div>{{end}}

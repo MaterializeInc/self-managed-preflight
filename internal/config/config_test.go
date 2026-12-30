@@ -46,6 +46,15 @@ func TestRejects(t *testing.T) {
 		"needs a named person in both":  "verdict: {acceptedWarnings: [{check: DB-1, customer: A}]}",
 		"is not one of":                 "answers: {objectStorage: {redundancy: triple}}",
 		"quotes around text":            "checks: {K8-1: {thresholds: {minimum: 1.31}}}",
+		"no value named":                "verdict: {acceptedWarnings: [{check: DB-1, customer: A, materialize: B, limits: {p99: 1}}]}",
+		"Leave limits out":              "verdict: {acceptedWarnings: [{check: OS-8, customer: A, materialize: B, limits: {p99: 1}}]}",
+		"kernel.x: expected a number":   "checks: {SW-7: {thresholds: {sysctls: {kernel.x: '5'}}}}",
+		"cpu: expected a number":        "checks: {ND-2: {thresholds: {clusterSizes: {1cc: {cpu: '1', memoryMiB: 1}}}}}",
+		"memoryMiB is missing":          "checks: {ND-2: {thresholds: {clusterSizes: {1cc: {cpu: 1}}}}}",
+		"item 2: expected a number":     "checks: {NW-2: {thresholds: {ports: [1, '2']}}}",
+		"item 1: iops is missing":       "checks: {DB-4: {thresholds: {sizes: [{maxObjects: 5}]}}}",
+		"item 1: expected text":         "checks: {DB-12: {thresholds: {ignoreUsers: [5]}}}",
+		"must be more than 0":           "run: {database: {maxWriteGiB: 0}}",
 		"must be at least 1":            "run: {database: {durationSeconds: 0}}",
 	} {
 		_, err := Parse([]byte(y))
