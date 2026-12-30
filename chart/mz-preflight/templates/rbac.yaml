@@ -8,7 +8,9 @@ metadata:
 {{- if .Values.rbac.create }}
 {{- $subject := dict "kind" "ServiceAccount" "name" (include "mz-preflight.serviceAccount" .) "namespace" .Release.Namespace }}
 ---
-# In its own namespace: run test pods, and remove them again.
+# In its own namespace: run test pods, and remove them again. Whoever may create
+# pods and read their logs can get at every Secret in that namespace, so give
+# the checker a namespace of its own.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -17,7 +19,8 @@ metadata:
 rules:
   - {apiGroups: [""], resources: [pods], verbs: [create, get, list, delete]}
   - {apiGroups: [""], resources: [pods/log], verbs: [get]}
-  - {apiGroups: [""], resources: [secrets], verbs: [create, delete]}
+  # Only the Secret that cert-manager makes for the test certificate.
+  - {apiGroups: [""], resources: [secrets], resourceNames: [mz-preflight-test-cert], verbs: [delete]}
   - {apiGroups: [""], resources: [configmaps], verbs: [create]}
   - apiGroups: [""]
     resources: [configmaps]
@@ -32,6 +35,7 @@ metadata:
   labels: {{- include "mz-preflight.labels" . | nindent 4 }}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "mz-preflight.name" . }}}
 subjects: {{- list $subject | toYaml | nindent 2 }}
+{{- if .Values.rbac.clusterWide }}
 ---
 # Across the cluster: read only.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -52,7 +56,31 @@ metadata:
   labels: {{- include "mz-preflight.labels" . | nindent 4 }}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ include "mz-preflight.name" . }}-{{ .Release.Namespace }}}
 subjects: {{- list $subject | toYaml | nindent 2 }}
+{{- end }}
 {{- $in := .Values.config.inputs | default dict }}
+{{- $issuer := $in.certificateIssuer | default dict }}
+{{- if and (eq ($issuer.kind | default "") "Issuer") $issuer.name $in.instanceNamespace (ne $in.instanceNamespace .Release.Namespace) }}
+---
+# An Issuer only works in its own namespace, so the test certificate goes there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "mz-preflight.name" . }}-issuer
+  namespace: {{ $in.instanceNamespace }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+rules:
+  - {apiGroups: [cert-manager.io], resources: [certificates], verbs: [create, get, delete]}
+  - {apiGroups: [""], resources: [secrets], resourceNames: [mz-preflight-test-cert], verbs: [delete]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "mz-preflight.name" . }}-issuer
+  namespace: {{ $in.instanceNamespace }}
+  labels: {{- include "mz-preflight.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "mz-preflight.name" . }}-issuer}
+subjects: {{- list $subject | toYaml | nindent 2 }}
+{{- end }}
 {{- if and $in.tlsSecret $in.instanceNamespace }}
 ---
 # Look at the one TLS secret named in the inputs.

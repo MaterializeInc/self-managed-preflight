@@ -1,15 +1,17 @@
-# The name carries the release revision, so "helm upgrade" starts a fresh run.
+# The name decides when a run starts. By default it carries the release revision,
+# so every "helm upgrade" starts one. With runId set, only a new runId does.
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "mz-preflight.name" . }}-{{ .Release.Revision }}
+  name: {{ include "mz-preflight.job" . }}
   labels: {{- include "mz-preflight.labels" . | nindent 4 }}
 spec:
   backoffLimit: 0
   template:
     metadata:
       labels:
-        {{- include "mz-preflight.labels" . | nindent 8 }}
+        app.kubernetes.io/name: mz-preflight
+        app.kubernetes.io/instance: {{ .Release.Name }}
         {{- with .Values.podLabels }}{{ toYaml . | nindent 8 }}{{ end }}
       {{- with .Values.podAnnotations }}
       annotations: {{- toYaml . | nindent 8 }}
@@ -53,6 +55,20 @@ spec:
               value: {{ include "mz-preflight.image" . | quote }}
             - name: PREFLIGHT_IMAGE_PULL_SECRETS
               value: {{ join "," .Values.imagePullSecrets | quote }}
+            - name: PREFLIGHT_IMAGE_PULL_POLICY
+              value: {{ .Values.image.pullPolicy | quote }}
+            - name: PREFLIGHT_RUN_NAME
+              value: {{ include "mz-preflight.job" . | quote }}
+            - name: PREFLIGHT_SECRET_NAME
+              value: {{ .Values.existingSecret | quote }}
+            {{- with .Values.podLabels }}
+            - name: PREFLIGHT_POD_LABELS
+              value: {{ toJson . | quote }}
+            {{- end }}
+            {{- with .Values.podAnnotations }}
+            - name: PREFLIGHT_POD_ANNOTATIONS
+              value: {{ toJson . | quote }}
+            {{- end }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
             allowPrivilegeEscalation: false

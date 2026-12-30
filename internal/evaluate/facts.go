@@ -33,6 +33,8 @@ type Facts struct {
 	Kube    *Kube
 	KubeWhy string
 	Nodes   []Node // the nodes Materialize will run on
+	// NodesWhy says why no test pod was started on Nodes, if none was.
+	NodesWhy string
 }
 
 type Node struct {
@@ -54,9 +56,17 @@ type Image struct {
 }
 
 type NodeInfo struct {
-	Name             string
-	Ready            bool
-	Target           bool
+	Name  string
+	Ready bool
+	// Selected nodes are meant for Materialize. Target ones can also take a pod
+	// now; for the others, Unusable says why not.
+	Selected, Target bool
+	Unusable         string
+	// LeftOut says why a node that matches is still not meant for Materialize.
+	LeftOut string
+	// OpenControlPlane is a control-plane node that nobody chose, but that
+	// would accept Materialize's pods.
+	OpenControlPlane bool
 	Arch             string
 	CPU, MemGiB      float64 // capacity
 	FreeCPU, FreeMiB float64 // allocatable minus what running pods request
@@ -74,6 +84,7 @@ type Kube struct {
 	Version       string
 	Nodes         []NodeInfo
 	NodesErr      string
+	PodsErr       string // free capacity is unknown when this is set
 	SystemPods    []SystemPod
 	SystemPodsErr string
 	Created       time.Time
@@ -84,11 +95,15 @@ type Kube struct {
 	RightsKnown   bool
 	RightsMissing []string
 	RightsWhy     string
+	// RightsMayNotGrant is set when the installer can create cluster roles, but
+	// Kubernetes may refuse the ones that hold more rights than the installer.
+	RightsMayNotGrant bool
 
 	CertManager    bool
 	CertManagerWhy string
 	CertIssued     bool
 	CertErr        string
+	CertIssuer     string // the configured issuer that was tested, empty for a stand-in
 	TLSSecretFound bool
 	TLSSecretErr   string
 	// CertUnknown is set when the checker itself was stopped from finding out,

@@ -7,6 +7,7 @@ image:
   repository: materialize/mz-preflight   # path in that registry
   tag: ""                       # empty means the chart's version
 imagePullSecrets: []
+# runId: run-1                  # only for Flux and similar tools: a new run starts when this changes
 
 config:
   mode: production              # or evaluation
@@ -22,7 +23,7 @@ config:
     imagePullSecrets: []          # names of pull secrets in the namespace the checker runs in
     images: []                    # full image list to pull; empty means the standard list for the version
     extraImages: []               # more images to pull, for example your cert-manager mirror
-    nodeSelector: {}              # labels of the nodes Materialize will run on
+    nodeSelector: {}              # labels of the nodes Materialize will run on. Without it, control-plane nodes are left out
     tolerations: []               # Kubernetes tolerations for those nodes
     dedicatedNodes: ""            # yes or no: are the Materialize nodes tainted or dedicated?
     swap: ""                      # on or off
@@ -30,7 +31,7 @@ config:
       kind: ""                    # Issuer or ClusterIssuer
       name: ""
     tlsSecret: ""                 # name of an existing TLS secret, instead of an issuer
-    v1CRD: ""                     # yes or no: will the v1 custom resource be installed?
+    v1CRD: ""                     # yes or no: will the v1 custom resource be installed? It needs cert-manager by default
     privateCertificates: ""       # yes or no: is any certificate signed by a private CA?
     hostnames:
       sql: ""
@@ -113,3 +114,9 @@ config:
   #     thresholds: {p99PassMs: 30}
   #   SW-7:
   #     required: false
+
+  # Warnings that a person at the customer and one at Materialize have both
+  # accepted. The report prints what each entry must hold.
+  # verdict:
+  #   acceptedWarnings:
+  #     - {check: DB-6, customer: "Name", materialize: "Name", limits: {diskGiB: 150}, note: "larger disk in March"}

@@ -29,6 +29,9 @@ func (r *Report) Text(w io.Writer) {
 	if s := r.Caveat(); s != "" {
 		fmt.Fprintf(w, "%s\n", s)
 	}
+	if len(r.Components) == 0 {
+		return // not finished yet
+	}
 	fmt.Fprintf(w, "\n%-36s %s\n", "COMPONENT", "RATING")
 	for _, c := range r.Components {
 		fmt.Fprintf(w, "%-36s %-20s %s\n", c.Name, c.Rating, c.Summary())
@@ -53,6 +56,9 @@ func (r *Report) Text(w io.Writer) {
 			}
 			if x.AcceptedBy != "" {
 				fmt.Fprintf(w, "      warning accepted by %s\n", x.AcceptedBy)
+			}
+			if x.AcceptWith != "" {
+				fmt.Fprintf(w, "      if both sides accept this result, the entry needs %s\n", x.AcceptWith)
 			}
 		}
 	}

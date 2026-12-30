@@ -1,6 +1,13 @@
 {{- define "mz-preflight.name" -}}
 {{- .Release.Name | trunc 45 | trimSuffix "-" -}}
 {{- end -}}
+{{- define "mz-preflight.job" -}}
+{{- $id := .Values.runId | default .Release.Revision | toString -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]{0,14}[a-z0-9])?$" $id) -}}
+{{- fail (printf "runId %q must be at most 16 lower-case letters, digits and dashes" $id) -}}
+{{- end -}}
+{{ include "mz-preflight.name" . }}-{{ $id }}
+{{- end -}}
 {{- define "mz-preflight.serviceAccount" -}}
 {{- .Values.serviceAccount.name | default (ternary (include "mz-preflight.name" .) "default" .Values.serviceAccount.create) -}}
 {{- end -}}

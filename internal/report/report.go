@@ -32,8 +32,15 @@ type Result struct {
 	Requirement string   `json:"requirement"`
 	Notes       []string `json:"notes,omitempty"`
 	Fix         string   `json:"fix,omitempty"`
-	Downgraded  bool     `json:"downgraded,omitempty"`
-	AcceptedBy  string   `json:"acceptedBy,omitempty"`
+	// Values are the numbers this check was rated on. An accepted warning is
+	// tied to the ones outside their limit.
+	Values []Value `json:"values,omitempty"`
+	// OtherCause is set when something besides those numbers is wrong too.
+	OtherCause bool   `json:"-"`
+	Downgraded bool   `json:"downgraded,omitempty"`
+	AcceptedBy string `json:"acceptedBy,omitempty"`
+	// AcceptWith is what an acceptance of exactly this result has to contain.
+	AcceptWith string `json:"acceptWith,omitempty"`
 	// FarTooSlow marks a speed far outside the recommendation, whether that
 	// counts as a warning or a failure.
 	FarTooSlow bool `json:"farTooSlow,omitempty"`
@@ -41,6 +48,12 @@ type Result struct {
 	Blocks     bool           `json:"blocks"`
 	Thresholds map[string]any `json:"thresholds,omitempty"` // as used in this run
 	Changed    []string       `json:"changedSettings,omitempty"`
+}
+
+type Value struct {
+	Name    string  `json:"name"`
+	Value   float64 `json:"value"`
+	Outside bool    `json:"outsideLimit"`
 }
 
 type Component struct {
@@ -59,9 +72,10 @@ type Report struct {
 	Tool         string          `json:"tool"`
 	Version      string          `json:"version"`
 	RunID        string          `json:"runId"`
+	RunName      string          `json:"runName,omitempty"` // the Kubernetes job, when there is one
 	Mode         string          `json:"mode"`
 	Started      time.Time       `json:"started"`
-	Finished     time.Time       `json:"finished"`
+	Finished     time.Time       `json:"finished,omitzero"`
 	Ready        bool            `json:"ready"`
 	Verdict      string          `json:"verdict"`
 	Blockers     []string        `json:"blockers"`
@@ -115,9 +129,9 @@ func plural(n int, one, many string) string {
 // Finish applies policy to raw results, groups them and reaches the verdict.
 func Finish(r *Report, c *config.Config, raw []Result) {
 	r.Schema = SchemaVersion
-	accepted := map[string]config.AcceptedWarning{}
+	accepted := map[string][]config.AcceptedWarning{}
 	for _, a := range c.Verdict.AcceptedWarnings {
-		accepted[a.Check] = a
+		accepted[a.Check] = append(accepted[a.Check], a)
 	}
 	seen := map[string]bool{}
 	for _, x := range raw {
@@ -135,7 +149,7 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 		x.Component, x.Required = componentOf(x.ID), ch.Required
 		if !ch.Enabled {
 			x.Status, x.Measured, x.Notes, x.Fix = NotChecked, "Turned off in the configuration", nil, ""
-			x.FarTooSlow = false
+			x.FarTooSlow, x.Values, x.OtherCause = false, nil, false
 		}
 		onFail := ch.OnFail.Production
 		if c.Mode == "evaluation" {
@@ -149,11 +163,8 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 			r.FarTooSlow = append(r.FarTooSlow, x.ID)
 			x.Notes = append([]string{"Far slower than recommended. " + askFieldTeam}, x.Notes...)
 		}
-		if a, ok := accepted[x.ID]; ok && x.Status == Warn {
-			x.AcceptedBy = a.Customer + " and " + a.Materialize
-			if a.Note != "" {
-				x.AcceptedBy += " (" + a.Note + ")"
-			}
+		if x.Status == Warn {
+			accept(&x, accepted[x.ID])
 		}
 		if x.Required {
 			switch x.Status {

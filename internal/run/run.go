@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,8 +23,9 @@ import (
 )
 
 type Options struct {
-	Version, OutputDir, Kubeconfig, Namespace, Image, ConfigMap string
-	PullSecrets                                                 []string
+	Version, OutputDir, ConfigMap string
+	RunName                       string // the Kubernetes job, when there is one
+	Cluster                       cluster.Options
 }
 
 const interrupted = "the run was interrupted"
@@ -74,6 +76,13 @@ func plan(c *config.Config, runID string) probe.Spec {
 	return sp
 }
 
+// Writes says how much the load tests can write at most, before anyone agrees
+// to a run.
+func Writes(c *config.Config) string {
+	db := probe.EstimateDBWrite(evaluate.Rate(c), max(1, c.Num("DB-2", "passRateMultiple")), c.Run.Database) / (1 << 30)
+	return fmt.Sprintf("about %.1f GiB of write-ahead log in the database, and up to %g GiB in the object store", db, c.Run.ObjectStorage.MaxWriteGiB)
+}
+
 func anyOn(c *config.Config, ids ...string) bool {
 	for _, id := range ids {
 		if c.Checks[id].Enabled {
@@ -102,7 +111,7 @@ func Run(ctx context.Context, c *config.Config, s *probe.Secrets, o Options) (bo
 	}
 	b := make([]byte, 4)
 	rand.Read(b)
-	rep := &report.Report{Tool: "mz-preflight", Version: o.Version, RunID: hex.EncodeToString(b), Mode: c.Mode, Started: time.Now(), Changed: c.Changed}
+	rep := &report.Report{Tool: "mz-preflight", Version: o.Version, RunID: hex.EncodeToString(b), RunName: o.RunName, Mode: c.Mode, Started: time.Now(), Changed: c.Changed}
 	f := &evaluate.Facts{Now: rep.Started}
 	f.Has.MetadataURL, f.Has.ObjectStoreURL, f.Has.LicenseKey = s.MetadataURL != "", s.ObjectStoreURL != "", s.LicenseKey != ""
 	f.Has.RestoreKeys, f.Has.CABundle, f.Has.AdminPassword = s.RestoreAccessKeyID != "" && s.RestoreSecretAccessKey != "", len(s.CABundle) > 0, s.AdminPassword != ""
@@ -127,9 +136,22 @@ func Run(ctx context.Context, c *config.Config, s *probe.Secrets, o Options) (bo
 		secs += c.Run.ObjectStorage.DurationSeconds + 2*c.Run.ObjectStorage.ThroughputSeconds
 	}
 	logf("run %s: %s rules; allow about %d minutes, plus time to pull images", rep.RunID, c.Mode, secs/60+4)
+	logf("the load tests write %s", Writes(c))
 
-	k, err := cluster.Connect(ctx, c, cluster.Options{Kubeconfig: o.Kubeconfig, Namespace: o.Namespace, Image: o.Image, ImagePullSecrets: o.PullSecrets, RunID: rep.RunID, Log: logf})
+	o.Cluster.RunID, o.Cluster.Log = rep.RunID, logf
+	k, err := cluster.Connect(ctx, c, o.Cluster)
+	// Without a cluster the load tests run from this machine. That is only right
+	// if nobody asked for a cluster, and never if one could not be reached.
+	if err != nil && (!errors.Is(err, cluster.ErrNone) || o.ConfigMap != "") {
+		return false, fmt.Errorf("nothing was tested: %w", err)
+	}
+	unfinished := *rep
+	unfinished.Start()
+	if err := save(&unfinished, k, o); err != nil {
+		return false, fmt.Errorf("nothing was tested, because the report could not be saved: %w", err)
+	}
 	if err == nil {
+		rep.Environment = append(rep.Environment, report.Fact{Name: "Cluster", Value: k.Where})
 		func() {
 			defer func() { rep.CleanupNotes = append(rep.CleanupNotes, k.Finish()...) }()
 			inCluster(ctx, c, s, sp, k, f, logf)
@@ -165,7 +187,19 @@ func Run(ctx context.Context, c *config.Config, s *probe.Secrets, o Options) (bo
 	report.Finish(rep, c, evaluate.All(c, f))
 	rep.Finished = time.Now()
 	red.Clean(rep)
-	return rep.Ready, write(rep, k, o, logf)
+	var text bytes.Buffer
+	rep.Text(&text)
+	os.Stdout.Write(text.Bytes())
+	if err := save(rep, k, o); err != nil {
+		return rep.Ready, fmt.Errorf("the report could not be saved: %w", err)
+	}
+	if o.OutputDir != "" {
+		logf("report written to %s", o.OutputDir)
+	}
+	if o.ConfigMap != "" {
+		logf("report stored in ConfigMap %s", o.ConfigMap)
+	}
+	return rep.Ready, nil
 }
 
 func inCluster(ctx context.Context, c *config.Config, s *probe.Secrets, sp probe.Spec, k *cluster.Client, f *evaluate.Facts, logf func(string, ...any)) {
@@ -176,32 +210,45 @@ func inCluster(ctx context.Context, c *config.Config, s *probe.Secrets, sp probe
 			f.Nodes = append(f.Nodes, evaluate.Node{Name: n.Name})
 		}
 	}
-	all := func(why string) {
+	noNodes := func(why string) {
 		for i := range f.Nodes {
 			n := &f.Nodes[i]
 			n.Why, n.SwapWhy, n.PeersWhy, n.ImageWhy = why, why, why, why
 		}
+	}
+	nothing := func(why string) {
+		noNodes(why)
 		f.DBWhy, f.S3Why, f.ThroughputWhy = why, why, why
 	}
-	if len(f.Nodes) == 0 {
-		if f.Kube.NodesErr != "" {
-			all(f.Kube.NodesErr)
-		} else {
-			all("no Ready node matches the node selector and tolerations")
-		}
-		return
-	}
-	if len(f.Nodes) > c.Run.MaxNodes {
-		all(fmt.Sprintf("%d nodes match, more than run.maxNodes allows", len(f.Nodes)))
+	if len(f.Nodes) == 0 && f.Kube.NodesErr == "" {
+		nothing("no node that Materialize can run on matches the node selector and tolerations")
 		return
 	}
 	if err := k.Prepare(ctx, s, sp); err != nil {
-		all("test pods could not be set up: " + err.Error())
+		f.NodesWhy = "test pods could not be set up: " + err.Error()
+		nothing(f.NodesWhy)
 		return
+	}
+	// The database and the object store are the same for every node, so what
+	// stops the tests of each node does not stop theirs.
+	load := f.Nodes
+	switch {
+	case f.Kube.NodesErr != "":
+		load = []evaluate.Node{{}} // the scheduler picks one that matches
+	case len(f.Nodes) > c.Run.MaxNodes:
+		f.NodesWhy = fmt.Sprintf("%d nodes match, more than run.maxNodes allows", len(f.Nodes))
+		noNodes(f.NodesWhy)
 	}
 	if anyOn(c, "K8-6") {
 		k.Certificate(ctx, f.Kube)
 	}
+	if f.Kube.NodesErr == "" && f.NodesWhy == "" {
+		perNode(ctx, c, k, f, logf)
+	}
+	loadTests(ctx, c, k, f, load)
+}
+
+func perNode(ctx context.Context, c *config.Config, k *cluster.Client, f *evaluate.Facts, logf func(string, ...any)) {
 	logf("inspecting %d node(s)", len(f.Nodes))
 	k.Inspect(ctx, f.Nodes)
 	if anyOn(c, "NW-2", "NW-3", "NW-4", "K8-8") {
@@ -220,9 +267,12 @@ func inCluster(ctx context.Context, c *config.Config, s *probe.Secrets, sp probe
 		logf("measuring swap speed")
 		k.Swap(ctx, f.Nodes)
 	}
-	// Load tests run one after another, so they do not disturb each other.
-	node := f.Nodes[0].Name
-	for _, n := range f.Nodes {
+}
+
+// loadTests runs them one after another, so they do not disturb each other.
+func loadTests(ctx context.Context, c *config.Config, k *cluster.Client, f *evaluate.Facts, nodes []evaluate.Node) {
+	node := nodes[0].Name
+	for _, n := range nodes {
 		if n.Facts != nil {
 			node = n.Name
 			break
@@ -238,7 +288,7 @@ func inCluster(ctx context.Context, c *config.Config, s *probe.Secrets, sp probe
 		if f.S3, err = k.ObjectStore(ctx, node); err != nil {
 			f.S3Why = err.Error()
 		} else if f.S3.Reach.OK && f.S3.Error == "" && anyOn(c, "OS-5", "OS-6") && ctx.Err() == nil {
-			f.Throughput, f.ThroughputWhy = k.Throughput(ctx, f.Nodes)
+			f.Throughput, f.ThroughputWhy = k.Throughput(ctx, nodes)
 		}
 	}
 }
@@ -270,7 +320,11 @@ func environment(c *config.Config, f *evaluate.Facts, rep *report.Report) {
 		for _, n := range f.Nodes {
 			names = append(names, n.Name)
 		}
-		add("Nodes tested", fmt.Sprintf("%d of %d: %s", len(f.Nodes), len(f.Kube.Nodes), strings.Join(names, ", ")))
+		if f.Kube.NodesErr != "" {
+			add("Nodes tested", "Unknown, because "+f.Kube.NodesErr)
+		} else {
+			add("Nodes tested", strings.TrimSuffix(fmt.Sprintf("%d of %d: %s", len(f.Nodes), len(f.Kube.Nodes), strings.Join(names, ", ")), ": "))
+		}
 	}
 	if f.DB != nil && f.DB.Reach.Host != "" {
 		add("Metadata database", strings.TrimSpace(f.DB.Reach.Host+":"+f.DB.Reach.Port+" "+f.DB.VersionText))
@@ -290,38 +344,44 @@ func environment(c *config.Config, f *evaluate.Facts, rep *report.Report) {
 			w += t.WrittenBytes
 		}
 	}
+	var wrote []string
+	if f.DB != nil && f.DB.WALBytes > 0 {
+		wrote = append(wrote, fmt.Sprintf("%.1f GiB of write-ahead log in the database", float64(f.DB.WALBytes)/(1<<30)))
+	}
 	if w > 0 {
-		add("Test data written", fmt.Sprintf("%.1f GiB to the object store", float64(w)/(1<<30)))
+		wrote = append(wrote, fmt.Sprintf("%.1f GiB to the object store", float64(w)/(1<<30)))
+	}
+	if len(wrote) > 0 {
+		add("Test data written", strings.Join(wrote, ", "))
 	}
 }
 
-func write(rep *report.Report, k *cluster.Client, o Options, logf func(string, ...any)) error {
-	var html, text bytes.Buffer
-	if err := rep.HTML(&html); err != nil {
-		return err
-	}
-	rep.Text(&text)
-	js, err := rep.JSON()
-	if err != nil {
-		return err
-	}
-	files := map[string]string{"report.html": html.String(), "report.json": string(js), "report.txt": text.String()}
-	os.Stdout.Write(text.Bytes())
+// configMapSize leaves room below the 1 MiB that Kubernetes allows.
+const configMapSize = 900 << 10
+
+// save puts the report everywhere it was asked for, over any earlier one.
+func save(rep *report.Report, k *cluster.Client, o Options) error {
 	if o.OutputDir != "" {
+		files, err := rep.Files()
+		if err != nil {
+			return err
+		}
 		for n, b := range files {
 			if err := os.WriteFile(filepath.Join(o.OutputDir, n), []byte(b), 0o644); err != nil {
 				return err
 			}
 		}
-		logf("report written to %s", o.OutputDir)
 	}
 	if o.ConfigMap != "" && k != nil {
+		files, err := rep.FilesWithin(configMapSize, "The full report is in the log of this run.")
+		if err != nil {
+			return err
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if err := k.SaveReport(ctx, o.ConfigMap, files); err != nil {
-			return fmt.Errorf("the report could not be stored in ConfigMap %s: %w", o.ConfigMap, err)
+			return fmt.Errorf("ConfigMap %s: %w", o.ConfigMap, err)
 		}
-		logf("report stored in ConfigMap %s", o.ConfigMap)
 	}
 	return nil
 }

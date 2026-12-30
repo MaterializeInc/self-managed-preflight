@@ -3,7 +3,13 @@ image:
   registry: ""             # for example registry.example.com; empty uses the cluster's default registry
   repository: materialize/mz-preflight
   tag: ""                  # empty uses the chart's appVersion
-  pullPolicy: IfNotPresent
+  pullPolicy: IfNotPresent # also used for the test pods
+# Name of this run, for example run-1. Leave it empty with plain Helm: every
+# "helm upgrade" then starts a new run. Set it when a tool such as Flux applies
+# the chart, because such a tool repeats the upgrade by itself. A new run then
+# starts only when you change this.
+runId: ""
+
 # Names of pull secrets for the checker's own image.
 imagePullSecrets: []
 
@@ -34,6 +40,9 @@ failJobWhenNotReady: false
 
 rbac:
   create: true
+  # The cluster role that lists nodes and pods. Without it nothing about the
+  # nodes can be checked, but the database and object store still are.
+  clusterWide: true
 serviceAccount:
   create: true
   name: ""
@@ -44,5 +53,7 @@ tolerations: []
 resources:
   requests: {cpu: 50m, memory: 64Mi}
   limits: {memory: 256Mi}
+# Added to this pod and to every test pod, for example for a network policy or to
+# keep a service mesh from adding its proxy.
 podAnnotations: {}
 podLabels: {}

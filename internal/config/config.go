@@ -169,10 +169,12 @@ type Answers struct {
 }
 
 type AcceptedWarning struct {
-	Check       string `yaml:"check" json:"check"`
-	Customer    string `yaml:"customer" json:"customer"`
-	Materialize string `yaml:"materialize" json:"materialize"`
-	Note        string `yaml:"note" json:"note,omitempty"`
+	Check       string             `yaml:"check" json:"check"`
+	Customer    string             `yaml:"customer" json:"customer"`
+	Materialize string             `yaml:"materialize" json:"materialize"`
+	Note        string             `yaml:"note" json:"note,omitempty"`
+	Limits      map[string]float64 `yaml:"limits" json:"limits,omitempty"`
+	FarTooSlow  bool               `yaml:"farTooSlow" json:"farTooSlow,omitempty"`
 }
 
 type Verdict struct {
@@ -183,11 +185,12 @@ type Verdict struct {
 }
 
 type DBRun struct {
-	DurationSeconds int    `yaml:"durationSeconds" json:"durationSeconds"`
-	RampSeconds     int    `yaml:"rampSeconds" json:"rampSeconds"`
-	Connections     int    `yaml:"connections" json:"connections"`
-	PayloadBytes    int    `yaml:"payloadBytes" json:"payloadBytes"`
-	Isolation       string `yaml:"isolation" json:"isolation"`
+	DurationSeconds int     `yaml:"durationSeconds" json:"durationSeconds"`
+	RampSeconds     int     `yaml:"rampSeconds" json:"rampSeconds"`
+	Connections     int     `yaml:"connections" json:"connections"`
+	PayloadBytes    int     `yaml:"payloadBytes" json:"payloadBytes"`
+	Isolation       string  `yaml:"isolation" json:"isolation"`
+	MaxWriteGiB     float64 `yaml:"maxWriteGiB" json:"maxWriteGiB"`
 }
 
 type S3Run struct {
@@ -201,6 +204,7 @@ type S3Run struct {
 	ThroughputConcurrency int     `yaml:"throughputConcurrency" json:"throughputConcurrency"`
 	ThroughputSizesMiB    []int   `yaml:"throughputSizesMiB" json:"throughputSizesMiB"`
 	MaxWriteGiB           float64 `yaml:"maxWriteGiB" json:"maxWriteGiB"`
+	LeaveOldVersions      bool    `yaml:"leaveOldVersions" json:"leaveOldVersions"`
 }
 
 type SwapRun struct {
@@ -222,9 +226,12 @@ type Run struct {
 	ObjectStorage           S3Run   `yaml:"objectStorage"`
 	Swap                    SwapRun `yaml:"swap"`
 	Probe                   struct {
-		CPURequest    string `yaml:"cpuRequest"`
-		MemoryRequest string `yaml:"memoryRequest"`
-		MemoryLimit   string `yaml:"memoryLimit"`
+		CPURequest      string `yaml:"cpuRequest"`
+		CPULimit        string `yaml:"cpuLimit"`
+		MemoryRequest   string `yaml:"memoryRequest"`
+		MemoryLimit     string `yaml:"memoryLimit"`
+		ImagePullCPU    string `yaml:"imagePullCPU"`
+		ImagePullMemory string `yaml:"imagePullMemory"`
 	} `yaml:"probe"`
 }
 
@@ -341,7 +348,20 @@ func merge(dst, src map[string]any, path string, errs *[]string) {
 			continue // an empty value keeps the default
 		}
 		if !known {
-			dst[k] = v
+			// A new entry must look like the ones already there, or it would only
+			// be found to be unusable once the tests are over.
+			if strings.HasPrefix(p, "checks.") {
+				for _, sample := range dst {
+					if msg := sameShape(sample, v); msg != "" {
+						*errs = append(*errs, p+": "+msg)
+						known = true
+					}
+					break
+				}
+			}
+			if !known {
+				dst[k] = v
+			}
 			continue
 		}
 		om, oldIsMap := old.(map[string]any)
@@ -355,7 +375,11 @@ func merge(dst, src map[string]any, path string, errs *[]string) {
 			continue
 		}
 		if strings.HasPrefix(p, "checks.") || strings.HasPrefix(p, "run.") || strings.HasPrefix(p, "verdict.") {
-			if msg := checkScalar(old, v); msg != "" {
+			msg := checkScalar(old, v)
+			if msg == "" && !strings.HasPrefix(p, "verdict.") {
+				msg = checkList(old, v)
+			}
+			if msg != "" {
 				*errs = append(*errs, p+": "+msg)
 				continue
 			}
@@ -378,6 +402,60 @@ func checkScalar(old, v any) string {
 	}
 	if s, ok := old.(string); ok && severityWords[s] && !severityWords[v.(string)] {
 		return fmt.Sprintf("expected pass, warn or fail, got %q", v)
+	}
+	return ""
+}
+
+// sameShape checks a value the user added against an existing one of its kind.
+func sameShape(sample, v any) string {
+	sm, ok := sample.(map[string]any)
+	if !ok {
+		if isNumber(sample) != isNumber(v) || !isNumber(sample) && reflect.TypeOf(sample) != reflect.TypeOf(v) {
+			return fmt.Sprintf("expected %s, got %s", kindOf(sample), quote(v))
+		}
+		return ""
+	}
+	vm, ok := v.(map[string]any)
+	if !ok {
+		return fmt.Sprintf("expected a group of settings, got %s", quote(v))
+	}
+	for k, x := range vm {
+		if _, ok := sm[k]; !ok {
+			return "unknown setting " + k
+		} else if msg := sameShape(sm[k], x); msg != "" {
+			return k + ": " + msg
+		}
+	}
+	for k := range sm {
+		if _, ok := vm[k]; !ok && k != "processes" { // one process unless stated
+			return k + " is missing"
+		}
+	}
+	return ""
+}
+
+func quote(v any) string {
+	if s, ok := v.(string); ok {
+		return strconv.Quote(s)
+	}
+	return fmt.Sprint(v)
+}
+
+// checkList compares each item of a list with the first default one. An empty
+// default list holds names.
+func checkList(old, v any) string {
+	l, ok := old.([]any)
+	if !ok {
+		return ""
+	}
+	var sample any = "text"
+	if len(l) > 0 {
+		sample = l[0]
+	}
+	for i, x := range v.([]any) {
+		if msg := sameShape(sample, x); msg != "" {
+			return fmt.Sprintf("item %d: %s", i+1, msg)
+		}
 	}
 	return ""
 }
@@ -476,6 +554,12 @@ func (c *Config) validate() error {
 	oneOf(&e, "inputs.certificateIssuer.kind", c.Inputs.CertificateIssuer.Kind, "Issuer", "ClusterIssuer")
 	oneOf(&e, "run.swap.method", c.Run.Swap.Method, "auto", "path", "off")
 	oneOf(&e, "run.database.isolation", c.Run.Database.Isolation, "read committed", "serializable")
+	if c.Run.Database.MaxWriteGiB <= 0 {
+		e = append(e, "run.database.maxWriteGiB: must be more than 0")
+	}
+	if c.Run.ObjectStorage.MaxWriteGiB <= 0 {
+		e = append(e, "run.objectStorage.maxWriteGiB: must be more than 0")
+	}
 	if c.Run.Swap.Method == "path" && !strings.HasPrefix(c.Run.Swap.Path, "/") {
 		e = append(e, "run.swap.path: must be an absolute host directory when run.swap.method is path")
 	}
@@ -527,6 +611,11 @@ func (c *Config) validate() error {
 		}
 		if strings.TrimSpace(w.Customer) == "" || strings.TrimSpace(w.Materialize) == "" {
 			e = append(e, fmt.Sprintf("verdict.acceptedWarnings[%d]: needs a named person in both customer and materialize", i))
+		}
+		for k := range w.Limits {
+			if _, ok := Measures[w.Check][k]; !ok {
+				e = append(e, fmt.Sprintf("verdict.acceptedWarnings[%d].limits: %s has no value named %q. %s", i, w.Check, k, measureNames(w.Check)))
+			}
 		}
 	}
 	for i, p := range c.Inputs.PlannedClusters {

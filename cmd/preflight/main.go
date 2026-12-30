@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -92,22 +91,37 @@ func env(k, def string) string {
 func runCmd(ctx context.Context, args []string) (int, error) {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	var files, pull list
-	o := run.Options{Version: version}
+	o := run.Options{Version: version, RunName: env("PREFLIGHT_RUN_NAME", "")}
+	k := &o.Cluster
 	fs.Var(&files, "config", "configuration file; may be repeated, later files win")
 	secrets := fs.String("secrets-dir", env("PREFLIGHT_SECRETS_DIR", ""), "directory with one file per secret")
 	fs.StringVar(&o.OutputDir, "output-dir", env("PREFLIGHT_OUTPUT_DIR", ""), "write report.html, report.json and report.txt here")
-	fs.StringVar(&o.Kubeconfig, "kubeconfig", "", "kubeconfig file, when not running in the cluster")
-	fs.StringVar(&o.Namespace, "namespace", env("PREFLIGHT_NAMESPACE", ""), "namespace for the test pods")
-	fs.StringVar(&o.Image, "image", env("PREFLIGHT_IMAGE", ""), "this checker's image, as the cluster can pull it")
+	fs.StringVar(&k.Kubeconfig, "kubeconfig", "", "kubeconfig file, when not running in the cluster; otherwise kubectl's own is used, if there is one")
+	fs.StringVar(&k.Namespace, "namespace", env("PREFLIGHT_NAMESPACE", ""), "namespace for the test pods")
+	fs.StringVar(&k.Image, "image", env("PREFLIGHT_IMAGE", ""), "this checker's image, as the cluster can pull it")
 	fs.Var(&pull, "image-pull-secret", "pull secret for the checker's image; may be repeated")
+	fs.StringVar(&k.PullPolicy, "image-pull-policy", env("PREFLIGHT_IMAGE_PULL_POLICY", ""), "pull policy for the test pods")
+	labels := fs.String("pod-labels", env("PREFLIGHT_POD_LABELS", ""), "labels for the test pods, as a JSON object")
+	annotations := fs.String("pod-annotations", env("PREFLIGHT_POD_ANNOTATIONS", ""), "annotations for the test pods, as a JSON object")
 	fs.StringVar(&o.ConfigMap, "report-configmap", env("PREFLIGHT_REPORT_CONFIGMAP", ""), "also store the report in this ConfigMap")
 	zero := fs.Bool("exit-zero", false, "exit 0 when the checks finish, even if the verdict is not ready")
 	if err := fs.Parse(args); err != nil {
 		return 1, err
 	}
-	o.PullSecrets = pull
+	k.SecretName = env("PREFLIGHT_SECRET_NAME", "")
+	for _, x := range []struct {
+		name, v string
+		to      *map[string]string
+	}{{"pod-labels", *labels, &k.PodLabels}, {"pod-annotations", *annotations, &k.PodAnnotations}} {
+		if x.v != "" {
+			if err := json.Unmarshal([]byte(x.v), x.to); err != nil {
+				return 1, fmt.Errorf("--%s is not a JSON object of text values: %w", x.name, err)
+			}
+		}
+	}
+	k.ImagePullSecrets = pull
 	if v := os.Getenv("PREFLIGHT_IMAGE_PULL_SECRETS"); v != "" {
-		o.PullSecrets = append(o.PullSecrets, strings.Split(v, ",")...)
+		k.ImagePullSecrets = append(k.ImagePullSecrets, strings.Split(v, ",")...)
 	}
 	c, err := config.Load(files...)
 	if err != nil {
@@ -145,6 +159,7 @@ func checkConfig(files []string) error {
 	section("Inputs still needed:", inputs)
 	section("Questions still blank (reported as not checked, unless the run can find out by itself):", answers)
 	section("Images the cluster must be able to pull:", run.Images(c))
+	fmt.Printf("\nA run writes %s.\n", run.Writes(c))
 	return nil
 }
 
@@ -180,19 +195,14 @@ func cleanup(ctx context.Context, args []string) error {
 
 // probeCmd is what test pods run. It prints progress, then one result line.
 func probeCmd(ctx context.Context, args []string) error {
-	dir := env("PREFLIGHT_PLAN_DIR", "/etc/mz-preflight")
 	if len(args) == 0 {
 		return errors.New("no probe named")
 	}
-	b, err := os.ReadFile(filepath.Join(dir, "spec.json"))
-	if err != nil {
-		return err
-	}
 	var spec probe.Spec
-	if err := json.Unmarshal(b, &spec); err != nil {
-		return err
+	if err := json.Unmarshal([]byte(os.Getenv(cluster.PlanEnv)), &spec); err != nil {
+		return fmt.Errorf("%s: %w", cluster.PlanEnv, err)
 	}
-	s, err := probe.LoadSecrets(dir)
+	s, err := probe.LoadSecrets(cluster.MountDir)
 	if err != nil {
 		return err
 	}
@@ -230,7 +240,7 @@ func probeCmd(ctx context.Context, args []string) error {
 	default:
 		return fmt.Errorf("unknown probe %q", args[0])
 	}
-	b, err = json.Marshal(out)
+	b, err := json.Marshal(out)
 	if err != nil {
 		return err
 	}

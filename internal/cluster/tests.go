@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/MaterializeInc/self-managed-preflight/internal/evaluate"
@@ -48,11 +50,25 @@ func (k *Client) Images(ctx context.Context, nodes []evaluate.Node, images []str
 			return
 		}
 		var cs []corev1.Container
+		// They do nothing, but many policies and quotas want both set.
+		res := corev1.ResourceList{}
+		for name, v := range map[corev1.ResourceName]string{corev1.ResourceCPU: k.cfg.Run.Probe.ImagePullCPU, corev1.ResourceMemory: k.cfg.Run.Probe.ImagePullMemory} {
+			if v == "" {
+				continue
+			}
+			q, err := resource.ParseQuantity(v)
+			if err != nil {
+				n.ImageWhy = fmt.Sprintf("run.probe: %q is not a Kubernetes quantity", v)
+				return
+			}
+			res[name] = q
+		}
 		for j, im := range images {
 			sc := locked()
 			// Always asks the registry, so a copy left on the node cannot hide a
 			// registry that does not work. Whether the command runs is irrelevant.
-			cs = append(cs, corev1.Container{Name: fmt.Sprintf("image-%d", j), Image: im, Command: []string{"/bin/true"}, ImagePullPolicy: corev1.PullAlways, SecurityContext: sc})
+			cs = append(cs, corev1.Container{Name: fmt.Sprintf("image-%d", j), Image: im, Command: []string{"/bin/true"}, ImagePullPolicy: corev1.PullAlways, SecurityContext: sc,
+				Resources: corev1.ResourceRequirements{Requests: res, Limits: res}})
 		}
 		p := k.basePod(fmt.Sprintf("images-%d", i), n.Name, cs)
 		p.Spec.TerminationGracePeriodSeconds = ptr(int64(1))
@@ -65,7 +81,7 @@ func (k *Client) Images(ctx context.Context, nodes []evaluate.Node, images []str
 		limit := time.Now().Add(time.Duration(k.cfg.Run.ImagePullTimeoutSeconds) * time.Second)
 		why := ""
 		for len(done) < len(images) && time.Now().Before(limit) && ctx.Err() == nil {
-			time.Sleep(time.Second)
+			time.Sleep(poll)
 			cur, err := k.cs.CoreV1().Pods(k.Namespace).Get(ctx, p.Name, metav1.GetOptions{})
 			if err != nil {
 				continue
@@ -74,7 +90,11 @@ func (k *Client) Images(ctx context.Context, nodes []evaluate.Node, images []str
 				why = problem(cur)
 			}
 			for _, s := range cur.Status.ContainerStatuses {
-				im := images[indexOf(s.Name)]
+				at, ok := indexOf(s.Name)
+				if !ok || at >= len(images) {
+					continue // added by the cluster
+				}
+				im := images[at]
 				w := s.State.Waiting
 				switch {
 				case w == nil:
@@ -112,9 +132,10 @@ func (k *Client) Images(ctx context.Context, nodes []evaluate.Node, images []str
 	})
 }
 
-func indexOf(name string) (i int) {
-	fmt.Sscanf(name, "image-%d", &i)
-	return
+func indexOf(name string) (i int, ok bool) {
+	s, ok := strings.CutPrefix(name, "image-")
+	i, err := strconv.Atoi(s)
+	return i, ok && err == nil && i >= 0
 }
 
 // Network tests every ordered pair of nodes. Nodes take turns, so that one
@@ -148,7 +169,7 @@ func (k *Client) Network(ctx context.Context, nodes []evaluate.Node) {
 			}
 		}
 	}()
-	time.Sleep(3 * time.Second) // let network policy and routes settle
+	time.Sleep(3 * poll) // let network policy and routes settle
 	for i := range nodes {
 		n := &nodes[i]
 		if ctx.Err() != nil {

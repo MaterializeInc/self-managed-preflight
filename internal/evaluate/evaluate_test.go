@@ -58,19 +58,19 @@ func good() *Facts {
 	f.License = &license.Info{EnvironmentID: "x", Expires: later, SignatureVerified: true}
 	reach := probe.Reach{Host: "h", Port: "1", OK: true, TLS: true, Verified: true, CertExpiry: later}
 	lat := stats.Summary{Count: 1000, P50: 2, P99: 8, Max: 30}
-	f.DB = &probe.DBResult{Reach: reach, SSLMode: "verify-full", Version: 160004, VersionText: "16.4", MaxConnections: 600, Reserved: 3, Fsync: "on", SyncCommit: "on", CanCreate: true,
+	f.DB = &probe.DBResult{Reach: reach, SSLMode: "verify-full", Version: 160004, VersionText: "16.4", MaxConnections: 600, Reserved: 3, Fsync: "on", SyncCommit: "on", CanCreate: true, UserLimit: -1, DatabaseLimit: -1,
 		RTT: stats.Summary{Count: 1, P50: .4, P99: 1}, Steps: []probe.DBStep{
 			{TargetRate: 1000, AchievedRate: 1000, Seconds: 900, Latency: lat, Complete: true}, {TargetRate: 2000, AchievedRate: 1999, Seconds: 120, Latency: lat, Complete: true}}}
 	f.S3 = &probe.S3Result{Reach: reach, Steps: []probe.S3Step{{Name: "x", OK: true}}, VersioningStatus: "Enabled", RestoreTested: true, LifecycleRead: true,
 		Lifecycle: []probe.LifecycleRule{{NoncurrentDays: 21, AbortUploadDays: 1}}, RTT: stats.Summary{Count: 1, P50: .5}, Put: lat, Get: lat, Delete: lat, Calls: 1000, Seconds: 900, Complete: true}
 	for range 3 {
-		f.Throughput = append(f.Throughput, &probe.ThroughputResult{WriteMiBps: 100, ReadMiBps: 200, Complete: true})
+		f.Throughput = append(f.Throughput, &probe.ThroughputResult{WriteMiBps: 100, ReadMiBps: 200, WriteSeconds: 30, WriteCalls: 100, ReadCalls: 900, Complete: true})
 	}
 	f.Kube = &Kube{Version: "v1.36.1+x", SystemPods: []SystemPod{{Name: "dns", Running: true}}, Created: now.AddDate(0, -3, 0),
-		Namespaces: map[string]bool{"materialize": true, "materialize-environment": true}, RightsKnown: true, CertManager: true, CertIssued: true}
+		Namespaces: map[string]bool{"materialize": true, "materialize-environment": true}, RightsKnown: true, CertManager: true, CertIssued: true, CertIssuer: "ClusterIssuer ca"}
 	names := []string{"n1", "n2", "n3"}
 	for i, n := range names {
-		f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: n, Ready: true, Target: true, Arch: "amd64", CPU: 16, MemGiB: 125, FreeCPU: 15, FreeMiB: 120000,
+		f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: n, Ready: true, Selected: true, Target: true, Arch: "amd64", CPU: 16, MemGiB: 125, FreeCPU: 15, FreeMiB: 120000,
 			Labels: map[string]string{"topology.kubernetes.io/zone": "z", "materialize.cloud/swap": "true"}})
 		nd := Node{Name: n, Swap: &probe.SwapResult{IOPS: 90000, Latency: stats.Summary{P99: 1}}, Images: []Image{{Ref: "i", OK: true}},
 			Facts: &probe.NodeFacts{DB: reach, S3: reach, MemTotalKiB: 1 << 27, Swap: []probe.SwapDevice{{SizeKiB: 1 << 28, Kind: "nvme", Why: "x"}}, SwapRead: true, CgroupV2: true, SwapMax: "104857600", StealRead: true,
@@ -211,6 +211,12 @@ func TestRatings(t *testing.T) {
 		{"DB-11", func(f *Facts) { f.DB.Version = 130001 }, "", report.Fail},
 		{"DB-12", func(f *Facts) { f.DB.OtherDatabases = []string{"postgres"} }, "", report.Pass},
 		{"DB-12", func(f *Facts) { f.DB.OtherDatabases = []string{"crm"} }, "", report.Fail},
+		{"DB-7", func(f *Facts) { f.DB.UserLimit, f.DB.UserConns = 20, 3 }, "", report.Fail},
+		{"DB-7", func(f *Facts) { f.DB.DatabaseLimit = 300 }, "", report.Warn},
+		{"DB-12", func(f *Facts) { f.DB.OtherUsers = []string{"exporter"} }, "", report.Fail},
+		{"DB-12", func(f *Facts) { f.DB.OtherUsers = []string{"exporter"} }, "checks: {DB-12: {thresholds: {ignoreUsers: [exporter]}}}", report.Pass},
+		{"DB-12", func(f *Facts) { f.DB.OtherUsers = []string{"exporter", "crm"} }, "checks: {DB-12: {thresholds: {ignoreUsers: [exporter]}}}", report.Fail},
+		{"DB-14", nil, "answers: {database: {backupRetentionDays: 3, restoreTested: ''}}", report.NotChecked},
 		{"DB-12", func(f *Facts) { f.DB.OtherDatabases = []string{"crm"} }, "mode: evaluation", report.Warn},
 		{"DB-13", nil, "answers: {database: {highAvailability: none}}", report.Fail},
 		{"DB-13", nil, "answers: {database: {highAvailability: none}}\nchecks: {DB-13: {onFail: {production: warn}}}", report.Warn},
@@ -222,6 +228,14 @@ func TestRatings(t *testing.T) {
 		{"OS-3", func(f *Facts) { f.S3.Lifecycle = nil }, "", report.Warn},
 		{"OS-3", func(f *Facts) { f.S3.Lifecycle[0].NoncurrentDays = 20 }, "", report.Warn},
 		{"OS-3", func(f *Facts) { f.S3.Lifecycle[0].ExpiresCurrent = true }, "", report.Fail},
+		{"OS-3", func(f *Facts) {
+			f.S3.Lifecycle = append(f.S3.Lifecycle, probe.LifecycleRule{AbortUploadDays: 7})
+		}, "", report.Pass}, // the earlier of the two rules applies
+		{"OS-3", func(f *Facts) { f.S3.Lifecycle[0].AbortUploadDays = 7 }, "", report.Warn},
+		{"OS-5", func(f *Facts) { f.Throughput[0].ReadErrors = 500 }, "", report.Fail},
+		{"OS-6", func(f *Facts) { f.Throughput[0].WriteErrors = 50 }, "", report.Fail},
+		{"OS-6", func(f *Facts) { f.Throughput[0].ReadErrors = 500 }, "", report.Pass}, // OS-5 and OS-7 show it
+		{"OS-7", func(f *Facts) { f.Throughput[0].WriteErrors = 50 }, "", report.Fail},
 		{"OS-4", func(f *Facts) { f.S3.Delete = lat(90, 251, 300) }, "", report.Warn},
 		{"OS-4", func(f *Facts) { f.S3.Get = lat(1, 2, 10001) }, "", report.Fail},
 		{"OS-5", func(f *Facts) { f.Throughput[0].ReadMiBps = 10 }, "", report.Warn},
@@ -238,6 +252,42 @@ func TestRatings(t *testing.T) {
 		{"K8-1", func(f *Facts) { f.Kube.Version = "v1.30.9" }, "answers: {kubernetes: {versionVendorSupported: yes}}", report.Fail},
 		{"K8-2", func(f *Facts) { f.Kube.SystemPods[0].LastRestart = f.Now.Add(-time.Hour) }, "", report.Warn},
 		{"K8-2", func(f *Facts) { f.Kube.Nodes[0].Ready = false }, "", report.Fail},
+		{"K8-2", func(f *Facts) {
+			f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: "other"})
+		}, "", report.Fail},
+		{"K8-2", func(f *Facts) {
+			f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: "other"})
+		}, "checks: {K8-2: {thresholds: {allNodes: false}}}", report.Pass},
+		{"K8-2", func(f *Facts) { f.Kube.Nodes[0].Ready = false }, "checks: {K8-2: {thresholds: {allNodes: false}}}", report.Fail},
+		{"K8-4", func(f *Facts) { f.Kube.RightsMayNotGrant = true }, "", report.Warn},
+		{"K8-6", func(f *Facts) { f.Kube.CertIssuer = "" }, "", report.NotChecked},
+		{"K8-6", func(f *Facts) {
+			f.Kube.CertManager, f.Kube.CertIssued, f.Kube.TLSSecretFound = false, false, true
+		}, "inputs: {tlsSecret: x}", report.Pass},
+		{"K8-6", func(f *Facts) {
+			f.Kube.CertManager, f.Kube.CertIssued, f.Kube.TLSSecretFound = false, false, true
+		}, "inputs: {tlsSecret: x, v1CRD: yes}", report.Warn},
+		{"IN-11", func(f *Facts) {
+			f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: "n4", Ready: true, Selected: true, Unusable: "it is cordoned"})
+		}, "", report.Fail},
+		{"IN-11", func(f *Facts) {
+			f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: "n4", Ready: true, Selected: true, Unusable: "it is cordoned"})
+		}, "checks: {IN-11: {thresholds: {unusableNode: warn}}}", report.Warn},
+		{"IN-11", func(f *Facts) {
+			f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: "n4", Ready: true, LeftOut: "it is part of the control plane"})
+		}, "", report.Pass},
+		{"IN-11", func(f *Facts) {
+			f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: "n4", Ready: true, LeftOut: "it is part of the control plane", OpenControlPlane: true})
+		}, "", report.Warn},
+		{"IN-11", func(f *Facts) {
+			f.NodesWhy = "too many nodes"
+			for i := range f.Nodes {
+				f.Nodes[i].Facts = nil
+			}
+		}, "", report.NotChecked},
+		{"ND-2", func(f *Facts) { f.Kube.PodsErr = "forbidden" }, "", report.NotChecked},
+		{"ND-3", func(f *Facts) { f.Kube.PodsErr = "forbidden" }, "", report.NotChecked},
+		{"ND-1", func(f *Facts) { f.Kube.PodsErr = "forbidden" }, "", report.Pass},
 		{"K8-3", func(f *Facts) { f.Kube.Created = f.Now }, "answers: {kubernetes: {runsOtherWorkloads: no}}", report.Warn},
 		{"K8-4", func(f *Facts) { f.Kube.RightsMissing = []string{"namespaces"} }, "", report.Fail},
 		{"K8-5", nil, "answers: {kubernetes: {helmVersion: 3.1.9}}", report.Fail},
@@ -284,6 +334,8 @@ func TestRatings(t *testing.T) {
 		{"NW-3", func(f *Facts) { f.Nodes[0].Peers[0].Gbps = 6 }, "", report.Warn},
 		{"NW-5", func(f *Facts) { f.S3.Reach.CertExpiry = f.Now.AddDate(0, 0, 20) }, "", report.Warn},
 		{"NW-5", func(f *Facts) { f.DB.Reach = probe.Reach{Stage: "tls", Error: "unknown authority"} }, "", report.Fail},
+		{"NW-5", func(f *Facts) { f.DB.SSLMode, f.DB.Reach.Verified = "prefer", false }, "", report.Warn},
+		{"NW-5", func(f *Facts) { f.DB.SSLMode, f.DB.Reach.Verified = "require", false }, "checks: {NW-5: {thresholds: {unverified: fail}}}", report.Fail},
 		{"NW-6", func(f *Facts) { f.Nodes[0].Images[0].OK = false }, "", report.Fail},
 		{"NW-7", nil, "answers: {network: {disconnected: yes, chartsAndImagesMirrored: yes, telemetryDisabled: no}}", report.Warn},
 		{"NW-8", nil, "answers: {network: {userAccess: port-forward}}", report.Warn},
@@ -314,7 +366,7 @@ func TestRatings(t *testing.T) {
 func TestVerdictPolicy(t *testing.T) {
 	f := good()
 	f.DB.Steps[0].Latency.P99 = 50
-	accept := "verdict: {acceptedWarnings: [{check: DB-1, customer: Ana, materialize: Bo}]}"
+	accept := "verdict: {acceptedWarnings: [{check: DB-1, customer: Ana, materialize: Bo, limits: {p99Ms: 50}}]}"
 	if rep, m := rate(t, f, accept); !rep.Ready || m["DB-1"].AcceptedBy != "Ana and Bo" {
 		t.Error("an accepted warning must not block", rep.Blockers)
 	}
@@ -367,7 +419,9 @@ func TestRedaction(t *testing.T) {
 }
 
 func TestShortLoadTestsCannotPass(t *testing.T) {
-	_, m := rate(t, good(), "run: {database: {rampSeconds: 5}, objectStorage: {throughputSeconds: 3}}")
+	g := good()
+	g.DB.Steps[1].Seconds = 5
+	_, m := rate(t, g, "run: {database: {rampSeconds: 5}, objectStorage: {throughputSeconds: 3}}")
 	for _, id := range []string{"DB-2", "OS-5", "OS-6"} {
 		if m[id].Status != report.Warn {
 			t.Errorf("%s: %s", id, m[id].Status)
@@ -379,6 +433,84 @@ func TestShortLoadTestsCannotPass(t *testing.T) {
 	for _, id := range []string{"DB-1", "OS-4", "OS-7"} {
 		if m[id].Status != report.Warn {
 			t.Errorf("%s: %s", id, m[id].Status)
+		}
+	}
+}
+
+// A low cap on written data ends a test early, which must count as short. A
+// fast store that reaches a generous cap has shown enough.
+func TestWriteCapIsNoWayAroundTheLength(t *testing.T) {
+	f := good()
+	for _, x := range f.Throughput {
+		x.WriteCapped, x.WriteSeconds, x.WriteMiBps = true, 2, 400
+	}
+	if _, m := rate(t, f); m["OS-6"].Status != report.Warn || m["OS-5"].Status != report.Pass {
+		t.Errorf("a 2-second write test: %+v", m["OS-6"])
+	}
+	for _, x := range f.Throughput {
+		x.WriteSeconds = 20
+	}
+	if _, m := rate(t, f); m["OS-6"].Status != report.Pass {
+		t.Errorf("a fast store with 24 GB written: %+v", m["OS-6"])
+	}
+	f = good()
+	f.DB.Steps, f.DB.Steps[0].Capped, f.DB.Steps[0].Seconds = f.DB.Steps[:1], true, 40
+	f.S3.Capped, f.S3.Seconds = true, 30
+	_, m := rate(t, f)
+	for _, id := range []string{"DB-1", "DB-2", "OS-4", "OS-7"} {
+		if m[id].Status != report.Warn || !strings.Contains(strings.Join(m[id].Notes, " "), "maxWriteGiB") {
+			t.Errorf("%s: %+v", id, m[id])
+		}
+	}
+}
+
+func TestAcceptanceCoversOnlyWhatWasAccepted(t *testing.T) {
+	slow := func(p99 float64) *Facts {
+		f := good()
+		f.DB.Steps[0].Latency.P99 = p99
+		return f
+	}
+	entry := func(id, more string) string {
+		return "verdict: {acceptedWarnings: [{check: " + id + ", customer: A, materialize: B" + more + "}]}"
+	}
+	both := func(id, a, b string) string {
+		return "verdict: {acceptedWarnings: [{check: " + id + ", customer: A, materialize: B" + a + "}, {check: " + id + ", customer: C, materialize: D" + b + "}]}"
+	}
+	cert := func(days int, verified bool) *Facts {
+		f := good()
+		f.S3.Reach.CertExpiry, f.DB.Reach.Verified = f.Now.AddDate(0, 0, days), verified
+		return f
+	}
+	for i, c := range []struct {
+		f    *Facts
+		id   string
+		conf string
+		want bool
+	}{
+		{slow(21), "DB-1", entry("DB-1", ", limits: {p99Ms: 21}"), true},
+		{slow(20.5), "DB-1", entry("DB-1", ", limits: {p99Ms: 21}"), true},
+		{slow(21.1), "DB-1", entry("DB-1", ", limits: {p99Ms: 21}"), false},
+		{slow(4000), "DB-1", entry("DB-1", ", limits: {p99Ms: 21}, farTooSlow: true"), false},
+		{slow(4000), "DB-1", entry("DB-1", ", limits: {p99Ms: 5000}"), false},
+		{slow(4000), "DB-1", entry("DB-1", ", limits: {p99Ms: 5000}, farTooSlow: true"), true},
+		{slow(21), "DB-1", entry("DB-1", ", note: seen"), false}, // no limit was agreed
+		{slow(21), "DB-1", entry("DB-1", ", limits: {p50Ms: 21}"), false},
+		{cert(20, true), "NW-5", entry("NW-5", ", limits: {daysLeft: 19}"), true},
+		{cert(10, true), "NW-5", entry("NW-5", ", limits: {daysLeft: 19}"), false},
+		// A second cause needs its own acceptance.
+		{cert(20, false), "NW-5", entry("NW-5", ", limits: {daysLeft: 19}"), false},
+		{cert(20, false), "NW-5", entry("NW-5", ""), false},
+		{cert(20, false), "NW-5", both("NW-5", ", limits: {daysLeft: 19}", ""), true},
+		{cert(400, false), "NW-5", entry("NW-5", ", limits: {daysLeft: 19}"), false},
+		{cert(400, false), "NW-5", entry("NW-5", ""), true},
+	} {
+		rep, m := rate(t, c.f, c.conf)
+		x := m[c.id]
+		if (x.AcceptedBy != "") != c.want || x.Blocks == c.want {
+			t.Errorf("case %d: accepted by %q, blocks %v, notes %v", i, x.AcceptedBy, x.Blocks, x.Notes)
+		}
+		if !c.want && (rep.Ready || !strings.Contains(strings.Join(x.Notes, " "), "does not cover this result")) {
+			t.Errorf("case %d: the report does not say why the acceptance is not enough: %v", i, x.Notes)
 		}
 	}
 }
@@ -428,13 +560,21 @@ func TestFarTooSlow(t *testing.T) {
 		seen[c.id] = true
 		for conf, want := range map[string]report.Status{
 			"": report.Warn,
-			"checks: {" + c.id + ": {thresholds: {tooSlow: fail}}}":                             report.Fail,
-			"verdict: {acceptedWarnings: [{check: " + c.id + ", customer: A, materialize: B}]}": report.Warn,
+			"checks: {" + c.id + ": {thresholds: {tooSlow: fail}}}": report.Fail,
+			"accept": report.Warn,
 		} {
 			f := good()
 			c.edit(f)
+			accepting := conf == "accept"
+			if accepting { // with exactly what the report says an acceptance needs
+				_, m := rate(t, f)
+				conf = "verdict: {acceptedWarnings: [{check: " + c.id + ", customer: A, materialize: B, " + m[c.id].AcceptWith + "}]}"
+			}
 			rep, m := rate(t, f, conf)
 			x := m[c.id]
+			if accepting != (x.AcceptedBy != "") {
+				t.Errorf("case %d %s with %q: accepted by %q, notes %v", i, c.id, conf, x.AcceptedBy, x.Notes)
+			}
 			if x.Status != want || !x.FarTooSlow || !slices.Contains(rep.FarTooSlow, c.id) {
 				t.Errorf("case %d %s with %q: got %s, far too slow %v %v, want %s", i, c.id, conf, x.Status, x.FarTooSlow, rep.FarTooSlow, want)
 			}
