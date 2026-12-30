@@ -87,6 +87,7 @@ back for the real run.
 |---|---|
 | `ready`, `verdict` | The overall answer. Do not work out your own. |
 | `blockers` | Why it is not ready, in short |
+| `farTooSlow` | Checks whose speed is far outside the recommendation. The field team at Materialize should review them before the install |
 | `inputsReady` | Whether every required install input is present and usable |
 | `components[].name`, `.rating` | The rating of each component |
 | `components[].results[]` | Every check, see below |
@@ -107,6 +108,7 @@ Each check:
 | `changedSettings` | This check's settings that were changed from the default |
 | `notes`, `fix` | Details, and what to do |
 | `acceptedBy` | Who accepted this warning |
+| `farTooSlow` | Speed far outside the recommendation. A warning by default, or a failure if the check's `tooSlow` setting says so |
 | `downgraded` | It would have failed, but settings count it as a warning |
 
 List everything that needs attention:
@@ -120,6 +122,9 @@ jq -r '.components[].results[] | select(.blocks) | "\(.id) \(.status): \(.title)
 - Start with the verdict and the number of blockers. Mention any
   `changedSettings` and accepted warnings, because they affect how far the
   verdict can be trusted.
+- If `farTooSlow` lists any checks, say so right after the verdict, even when they
+  are only warnings or have been accepted. Tell the person to have the field team at
+  Materialize review them before the install. Do not call them minor.
 - Group problems with one cause. If the database cannot be used, every
   measurement of it is *not checked*, and that is one problem, not eight. The
   usual order is: connection and certificates (`NW-1`, `NW-5`, `IN-3`, `IN-4`),
@@ -129,7 +134,8 @@ jq -r '.components[].results[] | select(.blocks) | "\(.id) \(.status): \(.title)
 - `missing` and many `not-checked` results only need an answer from the person.
   Collect these in one go.
 - Use only what the report says about causes. When you are guessing, say so.
-- The speed limits are recommendations. If someone disagrees with one, suggest
+- The speed limits are recommendations that are still being confirmed on more
+  on-prem sites, so missing one is a warning. If someone disagrees with one, suggest
   they discuss it with Materialize instead of changing it.
 - To replace one credential, the person can run this with the new value in a file
   named after the key. It does not print the value:

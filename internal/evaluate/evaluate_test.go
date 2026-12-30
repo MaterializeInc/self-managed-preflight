@@ -2,6 +2,7 @@ package evaluate
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -189,15 +190,11 @@ func TestRatings(t *testing.T) {
 		{"DB-1", func(f *Facts) { f.DB.Steps[0].Latency = lat(5, 20, 900) }, "", report.Pass},
 		{"DB-1", func(f *Facts) { f.DB.Steps[0].Latency = lat(5, 21, 900) }, "", report.Warn},
 		{"DB-1", func(f *Facts) { f.DB.Steps[0].Latency = lat(5, 21, 900) }, "checks: {DB-1: {thresholds: {p99PassMs: 25}}}", report.Pass},
-		{"DB-1", func(f *Facts) { f.DB.Steps[0].Latency = lat(5, 101, 900) }, "", report.Fail},
-		{"DB-1", func(f *Facts) { f.DB.Steps[0].Latency = lat(1, 2, 1001) }, "", report.Fail},
 		{"DB-1", func(f *Facts) { f.DB.Steps[0].Seconds = 60 }, "", report.Warn},
 		{"DB-1", func(f *Facts) { f.DB.Steps[0].Errors = 1 }, "", report.Fail},
 		{"DB-2", func(f *Facts) { f.DB.Steps[1].AchievedRate = 1500 }, "", report.Warn},
 		{"DB-2", func(f *Facts) { f.DB.Steps[1].Latency = lat(6, 30, 40) }, "", report.Warn},
-		{"DB-2", func(f *Facts) { f.DB.Steps[0].AchievedRate = 700; f.DB.Steps = f.DB.Steps[:1] }, "", report.Fail},
 		{"DB-3", func(f *Facts) { f.DB.RTT.P50 = 2.1 }, "", report.Warn},
-		{"DB-3", func(f *Facts) { f.DB.RTT.P50 = 10.1 }, "", report.Fail},
 		{"DB-4", nil, "answers: {database: {storageShared: true}}", report.Warn},
 		{"DB-4", nil, "answers: {database: {provisionedIOPS: 2999}}", report.Fail},
 		{"DB-4", nil, "inputs: {plannedObjects: 4501}", report.Fail},
@@ -226,10 +223,8 @@ func TestRatings(t *testing.T) {
 		{"OS-3", func(f *Facts) { f.S3.Lifecycle[0].NoncurrentDays = 20 }, "", report.Warn},
 		{"OS-3", func(f *Facts) { f.S3.Lifecycle[0].ExpiresCurrent = true }, "", report.Fail},
 		{"OS-4", func(f *Facts) { f.S3.Delete = lat(90, 251, 300) }, "", report.Warn},
-		{"OS-4", func(f *Facts) { f.S3.Get = lat(251, 252, 300) }, "", report.Fail},
 		{"OS-4", func(f *Facts) { f.S3.Get = lat(1, 2, 10001) }, "", report.Fail},
 		{"OS-5", func(f *Facts) { f.Throughput[0].ReadMiBps = 10 }, "", report.Warn},
-		{"OS-6", func(f *Facts) { f.Throughput = f.Throughput[:1]; f.Throughput[0].WriteMiBps = 99 }, "", report.Fail},
 		{"OS-7", func(f *Facts) { f.S3.FailedAttempts = 1 }, "", report.Warn},
 		{"OS-7", func(f *Facts) { f.S3.FailedAttempts = 2 }, "", report.Fail},
 		{"OS-8", nil, "answers: {objectStorage: {redundancy: single}}", report.Fail},
@@ -280,7 +275,6 @@ func TestRatings(t *testing.T) {
 		{"SW-3", func(f *Facts) { f.Nodes[1].Facts.SwapMax = "0" }, "", report.Fail},
 		{"SW-4", func(f *Facts) { f.Kube.Version = "v1.33.1" }, "", report.Warn},
 		{"SW-5", func(f *Facts) { f.Kube.Nodes[0].Labels = nil }, "", report.Warn},
-		{"SW-6", func(f *Facts) { f.Nodes[2].Swap.IOPS = 19999 }, "", report.Fail},
 		{"SW-6", func(f *Facts) { f.Nodes[2].Swap.Latency.P99 = 5 }, "", report.Warn},
 		{"SW-7", func(f *Facts) { f.Nodes[2].Facts.Sysctls["vm.swappiness"] = "60" }, "", report.Warn},
 		{"SW-3", func(f *Facts) { f.Nodes[1].Facts.SwapMax = "0" }, "inputs: {swap: off}", report.NotApplicable},
@@ -288,7 +282,6 @@ func TestRatings(t *testing.T) {
 		{"NW-1", func(f *Facts) { f.Nodes[1].Facts.S3 = probe.Reach{Stage: "tcp", Error: "refused"} }, "", report.Fail},
 		{"NW-2", func(f *Facts) { f.Nodes[0].Peers[1].BlockedPorts = []int{2100} }, "", report.Fail},
 		{"NW-3", func(f *Facts) { f.Nodes[0].Peers[0].Gbps = 6 }, "", report.Warn},
-		{"NW-4", func(f *Facts) { f.Nodes[0].Peers[0].RTT.P99 = 5.1 }, "", report.Fail},
 		{"NW-5", func(f *Facts) { f.S3.Reach.CertExpiry = f.Now.AddDate(0, 0, 20) }, "", report.Warn},
 		{"NW-5", func(f *Facts) { f.DB.Reach = probe.Reach{Stage: "tls", Error: "unknown authority"} }, "", report.Fail},
 		{"NW-6", func(f *Facts) { f.Nodes[0].Images[0].OK = false }, "", report.Fail},
@@ -325,7 +318,7 @@ func TestVerdictPolicy(t *testing.T) {
 	if rep, m := rate(t, f, accept); !rep.Ready || m["DB-1"].AcceptedBy != "Ana and Bo" {
 		t.Error("an accepted warning must not block", rep.Blockers)
 	}
-	f.DB.Steps[0].Latency.P99 = 500
+	f.DB.Steps[0].Errors = 1
 	if rep, _ := rate(t, f, accept); rep.Ready {
 		t.Error("accepting a warning must not excuse a failure")
 	}
@@ -406,5 +399,104 @@ func TestBlank(t *testing.T) {
 	h, err := config.Parse([]byte("image: {tag: x}\nconfig: {mode: evaluation}"))
 	if err != nil || h.Mode != "evaluation" {
 		t.Error(err)
+	}
+}
+
+// Our own speed limits warn by default, can be set to fail, and stand out both
+// ways. Anything else wrong in the same checks still fails.
+func TestFarTooSlow(t *testing.T) {
+	lat := func(p50, p99, mx float64) stats.Summary {
+		return stats.Summary{Count: 1000, P50: p50, P99: p99, Max: mx}
+	}
+	seen := map[string]bool{}
+	for i, c := range []struct {
+		id   string
+		edit func(*Facts)
+	}{
+		{"DB-1", func(f *Facts) { f.DB.Steps[0].Latency = lat(5, 101, 900) }},
+		{"DB-1", func(f *Facts) { f.DB.Steps[0].Latency = lat(1, 2, 1001) }},
+		{"DB-2", func(f *Facts) { f.DB.Steps[0].AchievedRate = 700; f.DB.Steps = f.DB.Steps[:1] }},
+		{"DB-3", func(f *Facts) { f.DB.RTT.P50 = 10.1 }},
+		{"OS-4", func(f *Facts) { f.S3.Get = lat(251, 252, 300) }},
+		{"OS-5", func(f *Facts) { f.Throughput = f.Throughput[:1]; f.Throughput[0].ReadMiBps = 199 }},
+		{"OS-6", func(f *Facts) { f.Throughput = f.Throughput[:1]; f.Throughput[0].WriteMiBps = 99 }},
+		{"OS-12", func(f *Facts) { f.S3.RTT.P50 = 10.1 }},
+		{"SW-6", func(f *Facts) { f.Nodes[0].Swap.IOPS, f.Nodes[2].Swap.IOPS = 40000, 19999 }},
+		{"NW-3", func(f *Facts) { f.Nodes[0].Peers[0].Gbps = 4.9 }},
+		{"NW-4", func(f *Facts) { f.Nodes[0].Peers[0].RTT.P99 = 5.1 }},
+	} {
+		seen[c.id] = true
+		for conf, want := range map[string]report.Status{
+			"": report.Warn,
+			"checks: {" + c.id + ": {thresholds: {tooSlow: fail}}}":                             report.Fail,
+			"verdict: {acceptedWarnings: [{check: " + c.id + ", customer: A, materialize: B}]}": report.Warn,
+		} {
+			f := good()
+			c.edit(f)
+			rep, m := rate(t, f, conf)
+			x := m[c.id]
+			if x.Status != want || !x.FarTooSlow || !slices.Contains(rep.FarTooSlow, c.id) {
+				t.Errorf("case %d %s with %q: got %s, far too slow %v %v, want %s", i, c.id, conf, x.Status, x.FarTooSlow, rep.FarTooSlow, want)
+			}
+			if x.Blocks != (x.AcceptedBy == "") {
+				t.Errorf("case %d %s with %q: blocks is %v", i, c.id, conf, x.Blocks)
+			}
+			var text, html strings.Builder
+			rep.Text(&text)
+			if err := rep.HTML(&html); err != nil {
+				t.Fatal(err)
+			}
+			for _, out := range []string{text.String(), html.String()} {
+				if !strings.Contains(out, "Far slower than recommended: ") || !strings.Contains(out, "review this before you install") {
+					t.Errorf("case %d %s: the report does not say to have this reviewed", i, c.id)
+				}
+			}
+			if c.id == "SW-6" && !strings.Contains(x.Measured, "19999") {
+				t.Errorf("SW-6 must show the slowest node: %s", x.Measured)
+			}
+		}
+	}
+	conf, _ := config.Parse()
+	for id := range conf.Checks {
+		var th map[string]any
+		conf.Thresholds(id, &th)
+		if _, ok := th["tooSlow"]; ok != seen[id] {
+			t.Errorf("%s: has a tooSlow setting: %v, tested here: %v", id, ok, seen[id])
+		}
+	}
+	if rep, _ := rate(t, good(), ""); rep.Review() != "" {
+		t.Errorf("nothing is slow, yet: %s", rep.Review())
+	}
+
+	for i, c := range []struct {
+		id   string
+		edit func(*Facts)
+		conf string
+		want report.Status
+	}{
+		{"DB-1", func(f *Facts) { f.DB.Steps[0].Latency, f.DB.Steps[0].Errors = lat(5, 101, 900), 1 }, "", report.Fail},
+		{"DB-2", func(f *Facts) { f.DB.Steps[0].Errors = 1; f.DB.Steps = f.DB.Steps[:1] }, "", report.Fail},
+		{"OS-4", func(f *Facts) { f.S3.Get = lat(1, 2, 10001) }, "", report.Fail},
+		{"OS-4", func(f *Facts) { f.S3.Get = stats.Summary{} }, "", report.Fail},
+		{"OS-5", func(f *Facts) {
+			for _, x := range f.Throughput {
+				x.ReadMiBps = 0
+			}
+		}, "", report.Fail},
+		{"OS-6", func(f *Facts) {
+			for _, x := range f.Throughput {
+				x.WriteMiBps = 0
+			}
+		}, "", report.Fail},
+		// A far too slow result must not hide that something was not measured.
+		{"OS-12", func(f *Facts) { f.S3.RTT.P50 = 10.1 }, "answers: {objectStorage: {sameSite: ''}}", report.NotChecked},
+		{"SW-6", func(f *Facts) { f.Nodes[0].Swap.IOPS = 1; f.Nodes[1].Swap = &probe.SwapResult{Error: "x"} }, "", report.NotChecked},
+	} {
+		f := good()
+		c.edit(f)
+		rep, m := rate(t, f, c.conf)
+		if m[c.id].Status != c.want || rep.Ready {
+			t.Errorf("hard case %d %s: got %s (%s), want %s", i, c.id, m[c.id].Status, m[c.id].Measured, c.want)
+		}
 	}
 }

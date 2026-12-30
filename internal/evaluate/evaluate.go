@@ -504,7 +504,7 @@ func (e evaluator) database() []res {
 
 	// DB-1, DB-2
 	num := func(k string) float64 { return e.Num("DB-1", k) }
-	need1 := fmt.Sprintf("p50 at most %s ms and p99 at most %s ms. Fails above a p99 of %s ms, or if any commit takes over %s ms", n(num("p50PassMs")), n(num("p99PassMs")), n(num("p99FailMs")), n(num("maxFailMs")))
+	need1 := fmt.Sprintf("p50 at most %s ms and p99 at most %s ms. %s above a p99 of %s ms, or if any commit takes over %s ms", n(num("p50PassMs")), n(num("p99PassMs")), e.beyond("DB-1"), n(num("p99FailMs")), n(num("maxFailMs")))
 	passM, failM := e.Num("DB-2", "passRateMultiple"), e.Num("DB-2", "failRateMultiple")
 	objs, given := e.objects()
 	need2 := fmt.Sprintf("At least %s times the planned load of %s commits per second", n(passM), n(Rate(e.Config)))
@@ -528,6 +528,7 @@ func (e evaluator) database() []res {
 		}
 		x := r("DB-1", "Commit latency", st, fmt.Sprintf("p50 %s ms, p99 %s ms, slowest %s ms, worst minute p99 %s ms, over %s minutes at %s commits per second",
 			n(s.Latency.P50), n(s.Latency.P99), n(s.Latency.Max), n(s.WorstMinuteP99), n(s.Seconds/60), n(math.Round(s.AchievedRate))), need1, slow)
+		e.speed(&x)
 		if s.Errors > 0 {
 			x.Status = fail
 			x.Notes = append(x.Notes, fmt.Sprintf("%d commits failed. The first error was: %s", s.Errors, s.FirstError))
@@ -557,6 +558,11 @@ func (e evaluator) database() []res {
 			m = "Did not keep up at any rate tried"
 		}
 		x = r("DB-2", "Commit rate", st, m, need2, slow)
+		e.speed(&x)
+		if x.FarTooSlow && slices.ContainsFunc(d.Steps, func(s probe.DBStep) bool { return s.Errors > 0 }) {
+			x.Status = fail // commits that fail are not a matter of speed
+			x.Notes = append(x.Notes, "Some commits failed during this test.")
+		}
 		for _, s := range d.Steps {
 			x.Notes = append(x.Notes, fmt.Sprintf("Asked for %s per second: reached %s, p50 %s ms, p99 %s ms, slowest %s ms.", n(s.TargetRate), n(math.Round(s.AchievedRate)), n(s.Latency.P50), n(s.Latency.P99), n(s.Latency.Max)))
 		}
@@ -567,9 +573,11 @@ func (e evaluator) database() []res {
 		add(x)
 	}
 
-	need := fmt.Sprintf("p50 at most %s ms. Fails above %s ms", n(e.Num("DB-3", "p50PassMs")), n(e.Num("DB-3", "p50FailMs")))
+	need := fmt.Sprintf("p50 at most %s ms. %s above %s ms", n(e.Num("DB-3", "p50PassMs")), e.beyond("DB-3"), n(e.Num("DB-3", "p50FailMs")))
 	if facts && d.RTT.Count > 0 {
-		add(r("DB-3", "Round trip to the database", lowGood(d.RTT.P50, e.Num("DB-3", "p50PassMs"), e.Num("DB-3", "p50FailMs")), fmt.Sprintf("p50 %s ms, p99 %s ms", n(d.RTT.P50), n(d.RTT.P99)), need, "Move the database to the same site as the cluster."))
+		x := r("DB-3", "Round trip to the database", lowGood(d.RTT.P50, e.Num("DB-3", "p50PassMs"), e.Num("DB-3", "p50FailMs")), fmt.Sprintf("p50 %s ms, p99 %s ms", n(d.RTT.P50), n(d.RTT.P99)), need, "Move the database to the same site as the cluster.")
+		e.speed(&x)
+		add(x)
 	} else {
 		add(unk("DB-3", "Round trip to the database", need))
 	}
@@ -843,22 +851,25 @@ func (e evaluator) objectStore() []res {
 
 	// OS-4, OS-7
 	num := func(k string) float64 { return e.Num("OS-4", k) }
-	need = fmt.Sprintf("p50 at most %s ms and p99 at most %s ms. Fails above a p50 of %s ms or a p99 of %s ms, or if any call takes over %s seconds", n(num("p50PassMs")), n(num("p99PassMs")), n(num("p50FailMs")), n(num("p99FailMs")), n(num("maxFailMs")/1000))
+	need = fmt.Sprintf("p50 at most %s ms and p99 at most %s ms. %s above a p50 of %s ms or a p99 of %s ms. Fails if any call takes over %s seconds", n(num("p50PassMs")), n(num("p99PassMs")), e.beyond("OS-4"), n(num("p50FailMs")), n(num("p99FailMs")), n(num("maxFailMs")/1000))
 	need7 := fmt.Sprintf("Errors on at most %s%% of calls, over %s minutes. Fails above %s%%, or if a call still fails after retries", n(e.Num("OS-7", "passErrorPercent")), n(e.Num("OS-7", "minDurationSeconds")/60), n(e.Num("OS-7", "failErrorPercent")))
 	if ok && d.Complete && d.Calls > 0 {
-		st := pass
+		st, stuck := pass, false
 		var parts []string
 		for _, p := range []struct {
 			n string
 			s struct{ P50, P99, Max float64 }
 		}{{"write", struct{ P50, P99, Max float64 }{d.Put.P50, d.Put.P99, d.Put.Max}}, {"read", struct{ P50, P99, Max float64 }{d.Get.P50, d.Get.P99, d.Get.Max}}, {"delete", struct{ P50, P99, Max float64 }{d.Delete.P50, d.Delete.P99, d.Delete.Max}}} {
 			st = worst(st, lowGood(p.s.P50, num("p50PassMs"), num("p50FailMs")), lowGood(p.s.P99, num("p99PassMs"), num("p99FailMs")))
-			if p.s.Max > num("maxFailMs") {
-				st = fail
-			}
+			stuck = stuck || p.s.Max > num("maxFailMs")
 			parts = append(parts, fmt.Sprintf("%s p50 %s ms, p99 %s ms, slowest %s ms", p.n, n(p.s.P50), n(p.s.P99), n(p.s.Max)))
 		}
 		x := r("OS-4", "Latency of small calls", st, strings.Join(parts, "; "), need, "Look for slow disks or an overloaded gateway, and check the store's chunk size: 10 MiB or more suits Materialize better than 1 or 4 MiB.", fmt.Sprintf("%d MiB objects, %d calls at a time.", e.Run.ObjectStorage.ObjectMiB, e.Run.ObjectStorage.Concurrency))
+		e.speed(&x)
+		if stuck {
+			x.Status = fail
+			x.Notes = append(x.Notes, fmt.Sprintf("A call took over %s seconds. Materialize gives up on reads that take too long, so this fails whatever tooSlow is set to.", n(num("maxFailMs")/1000)))
+		}
 		if d.Get.Count == 0 {
 			x.Status, x.Measured = fail, "No object could be read back"
 		}
@@ -884,8 +895,8 @@ func (e evaluator) objectStore() []res {
 	}
 
 	// OS-5, OS-6
-	needR := fmt.Sprintf("At least %s MiB/s from several nodes at once. Fails below %s", n(e.Num("OS-5", "passMiBps")), n(e.Num("OS-5", "failMiBps")))
-	needW := fmt.Sprintf("At least %s MiB/s from several nodes at once. Fails below %s", n(e.Num("OS-6", "passMiBps")), n(e.Num("OS-6", "failMiBps")))
+	needR := fmt.Sprintf("At least %s MiB/s from several nodes at once. %s below %s", n(e.Num("OS-5", "passMiBps")), e.beyond("OS-5"), n(e.Num("OS-5", "failMiBps")))
+	needW := fmt.Sprintf("At least %s MiB/s from several nodes at once. %s below %s", n(e.Num("OS-6", "passMiBps")), e.beyond("OS-6"), n(e.Num("OS-6", "failMiBps")))
 	var rd, wr float64
 	good, tputWhy := len(f.Throughput) > 0, f.ThroughputWhy
 	var notes []string
@@ -914,9 +925,17 @@ func (e evaluator) objectStore() []res {
 		fix := "Add storage nodes or faster disks, raise the store's chunk size to 10 MiB or more, and check the network between the cluster and the store."
 		secs := float64(e.Run.ObjectStorage.ThroughputSeconds)
 		x := r("OS-5", "Read throughput", highGood(rd, e.Num("OS-5", "passMiBps"), e.Num("OS-5", "failMiBps")), n(math.Round(rd))+c, needR, fix, append(append([]string{}, notes...), "Reads may have been served from the store's memory, so disks could be slower.")...)
+		e.speed(&x)
+		if rd == 0 { // nothing worked, which is not a matter of speed
+			x.Status = fail
+		}
 		e.short(&x, secs)
 		add(x)
 		x = r("OS-6", "Write throughput", highGood(wr, e.Num("OS-6", "passMiBps"), e.Num("OS-6", "failMiBps")), n(math.Round(wr))+c, needW, fix, notes...)
+		e.speed(&x)
+		if wr == 0 {
+			x.Status = fail
+		}
 		e.short(&x, secs)
 		add(x)
 	} else {
@@ -966,7 +985,7 @@ func (e evaluator) objectStore() []res {
 	default:
 		add(r("OS-11", "Bucket or path is unused", pass, "Empty", "Empty", ""))
 	}
-	need = fmt.Sprintf("Same site, with a p50 round trip of at most %s ms. Fails above %s ms", n(e.Num("OS-12", "p50PassMs")), n(e.Num("OS-12", "p50FailMs")))
+	need = fmt.Sprintf("Same site, with a p50 round trip of at most %s ms. %s above %s ms", n(e.Num("OS-12", "p50PassMs")), e.beyond("OS-12"), n(e.Num("OS-12", "p50FailMs")))
 	switch {
 	case a.SameSite == config.No:
 		add(r("OS-12", "Object store location", e.policy("OS-12", "otherSite"), "Answered: another site", need, "Use an object store in the same site as the cluster."))
@@ -978,7 +997,8 @@ func (e evaluator) objectStore() []res {
 	default:
 		s := lowGood(d.RTT.P50, e.Num("OS-12", "p50PassMs"), e.Num("OS-12", "p50FailMs"))
 		x := r("OS-12", "Object store location", s, fmt.Sprintf("Round trip p50 %s ms, p99 %s ms", n(d.RTT.P50), n(d.RTT.P99)), need, "Use an object store in the same site as the cluster.")
-		if a.SameSite == "" && s != fail {
+		e.speed(&x)
+		if a.SameSite == "" && x.Status != fail {
 			x.Status, x.Fix = unknown, "Set answers.objectStorage.sameSite."
 			x.Measured += ", but not stated whether it is in the same site"
 		}
@@ -1214,6 +1234,23 @@ func (e evaluator) kubernetes() []res {
 // join joins the parts that are not empty.
 func join(sep string, parts ...string) string {
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), sep)
+}
+
+// speed applies the tooSlow policy to a result that was only rated on speed.
+// Those limits are recommendations, so by default a miss is a warning, but one
+// that stands out in the report.
+func (e evaluator) speed(x *res) {
+	if x.Status == fail {
+		x.Status, x.FarTooSlow = e.policy(x.ID, "tooSlow"), true
+	}
+}
+
+// beyond names what happens past a speed limit.
+func (e evaluator) beyond(id string) string {
+	if e.policy(id, "tooSlow") == fail {
+		return "Fails"
+	}
+	return "Far too slow"
 }
 
 // short keeps a load test that ran for less than its minimum from passing.
@@ -1457,7 +1494,7 @@ func (e evaluator) swap() []res {
 		"A pod with a memory request below its limit is allowed to use swap",
 		"failSwapOn: false, LimitedSwap and cgroup v2, on Kubernetes " + stable + " or later",
 		label + "=" + value + " on every Materialize node",
-		fmt.Sprintf("At least %s IOPS of 4 KiB and a p99 of at most %s ms. Fails below %s IOPS or above %s ms", n(num("passIOPS")), n(num("p99PassMs")), n(num("failIOPS")), n(num("p99FailMs"))),
+		fmt.Sprintf("At least %s IOPS of 4 KiB and a p99 of at most %s ms. %s below %s IOPS or above %s ms", n(num("passIOPS")), n(num("p99PassMs")), e.beyond("SW-6"), n(num("failIOPS")), n(num("p99FailMs"))),
 		"",
 	}
 	var th struct {
@@ -1575,7 +1612,16 @@ func (e evaluator) swap() []res {
 			put(6, unknown, x.Name, "not measured, "+s.Skipped, "Fix swap first (SW-2 to SW-4) and run again, or set run.swap.method to path.")
 		default:
 			st := worst(highGood(s.IOPS, num("passIOPS"), num("failIOPS")), lowGood(s.Latency.P99, num("p99PassMs"), num("p99FailMs")))
-			put(6, st, x.Name, fmt.Sprintf("%s IOPS, and p99 %s ms with %d threads", n(math.Round(s.IOPS)), n(s.Latency.P99), s.Threads), "Use a faster local NVMe disk for swap, and check that nothing else uses it.")
+			m := fmt.Sprintf("%s IOPS, and p99 %s ms with %d threads", n(math.Round(s.IOPS)), n(s.Latency.P99), s.Threads)
+			if a := &acc[5]; st == fail {
+				st = e.policy("SW-6", "tooSlow")
+				if !a.FarTooSlow && a.Status == st {
+					a.Measured = "" // show this node, not one that is only a little slow
+				}
+				a.FarTooSlow = true
+				a.Notes = append(a.Notes, "Far too slow on "+x.Name+": "+m+".")
+			}
+			put(6, st, x.Name, m, "Use a faster local NVMe disk for swap, and check that nothing else uses it.")
 		}
 		var diffs []string
 		st := pass
@@ -1682,9 +1728,9 @@ func (e evaluator) network() []res {
 	e.Thresholds("NW-2", &t2)
 	need2 := fmt.Sprintf("Ports %s open between every pair of nodes", portList(t2.Ports))
 	pb, fb := e.Num("NW-3", "passGbps"), e.Num("NW-3", "failGbps")
-	need3 := fmt.Sprintf("At least %s Gbit/s. Fails below %s", n(pb), n(fb))
+	need3 := fmt.Sprintf("At least %s Gbit/s. %s below %s", n(pb), e.beyond("NW-3"), n(fb))
 	pl, fl := e.Num("NW-4", "p99PassMs"), e.Num("NW-4", "p99FailMs")
-	need4 := fmt.Sprintf("p99 of at most %s ms, with all nodes in one site. Fails above %s ms", n(pl), n(fl))
+	need4 := fmt.Sprintf("p99 of at most %s ms, with all nodes in one site. %s above %s ms", n(pl), e.beyond("NW-4"), n(fl))
 	otherSite := a.SameSiteNodes == config.No
 	switch {
 	case pairs == nil:
@@ -1726,6 +1772,7 @@ func (e evaluator) network() []res {
 			add(r("NW-3", "Bandwidth between nodes", unknown, "Not measured: no transfer finished", need3, "Fix NW-2 first."))
 		} else {
 			x := r("NW-3", "Bandwidth between nodes", highGood(low, pb, fb), fmt.Sprintf("Lowest %s Gbit/s, %s", n(low), lowPair), need3, "Use a faster network between the nodes, and check link speeds and network plugin settings.", "Each node was tested against one other node. OS-5 and OS-6 cover speed to the object store.")
+			e.speed(&x)
 			if gaps {
 				x.Status = worst(x.Status, unknown)
 			}
@@ -1739,7 +1786,8 @@ func (e evaluator) network() []res {
 		default:
 			s := lowGood(high, pl, fl)
 			x := r("NW-4", "Round trip between nodes", s, fmt.Sprintf("Slowest p99 %s ms, p50 %s ms, %s", n(high), n(high50), highPair), need4, "Keep all Materialize nodes in one site, on the same network.")
-			if a.SameSiteNodes == "" && s != fail {
+			e.speed(&x)
+			if a.SameSiteNodes == "" && x.Status != fail {
 				x.Status, x.Fix = unknown, "Set answers.network.sameSiteNodes."
 				x.Measured += ", but not stated whether all nodes are in one site"
 			}

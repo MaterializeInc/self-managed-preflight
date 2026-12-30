@@ -34,6 +34,9 @@ type Result struct {
 	Fix         string   `json:"fix,omitempty"`
 	Downgraded  bool     `json:"downgraded,omitempty"`
 	AcceptedBy  string   `json:"acceptedBy,omitempty"`
+	// FarTooSlow marks a speed far outside the recommendation, whether that
+	// counts as a warning or a failure.
+	FarTooSlow bool `json:"farTooSlow,omitempty"`
 	// Blocks is true when this check alone keeps the verdict at not ready.
 	Blocks     bool           `json:"blocks"`
 	Thresholds map[string]any `json:"thresholds,omitempty"` // as used in this run
@@ -62,6 +65,7 @@ type Report struct {
 	Ready        bool            `json:"ready"`
 	Verdict      string          `json:"verdict"`
 	Blockers     []string        `json:"blockers"`
+	FarTooSlow   []string        `json:"farTooSlow,omitempty"` // checks to review before installing
 	InputsReady  bool            `json:"inputsReady"`
 	Components   []Component     `json:"components"`
 	Environment  []Fact          `json:"environment"`
@@ -131,6 +135,7 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 		x.Component, x.Required = componentOf(x.ID), ch.Required
 		if !ch.Enabled {
 			x.Status, x.Measured, x.Notes, x.Fix = NotChecked, "Turned off in the configuration", nil, ""
+			x.FarTooSlow = false
 		}
 		onFail := ch.OnFail.Production
 		if c.Mode == "evaluation" {
@@ -139,6 +144,10 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 		if (x.Status == Fail || x.Status == Missing) && onFail == "warn" {
 			x.Notes = append([]string{fmt.Sprintf("Would be %q, counted as a warning by the %s settings.", x.Status, c.Mode)}, x.Notes...)
 			x.Status, x.Downgraded = Warn, true
+		}
+		if x.FarTooSlow {
+			r.FarTooSlow = append(r.FarTooSlow, x.ID)
+			x.Notes = append([]string{"Far slower than recommended. " + askFieldTeam}, x.Notes...)
 		}
 		if a, ok := accepted[x.ID]; ok && x.Status == Warn {
 			x.AcceptedBy = a.Customer + " and " + a.Materialize
@@ -180,6 +189,7 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 		}
 		by[x.Component] = append(by[x.Component], x)
 	}
+	sortIDs(r.FarTooSlow)
 	r.InputsReady = true
 	for _, name := range Order {
 		rs := by[name]
@@ -224,6 +234,17 @@ func Finish(r *Report, c *config.Config, raw []Result) {
 	if r.Ready {
 		r.Verdict = "READY"
 	}
+}
+
+const askFieldTeam = "Have the field team at Materialize review this before you install."
+
+// Review names the results that are far too slow, also when they only count as
+// warnings or were accepted.
+func (r *Report) Review() string {
+	if len(r.FarTooSlow) == 0 {
+		return ""
+	}
+	return "Far slower than recommended: " + strings.Join(r.FarTooSlow, ", ") + ". " + askFieldTeam
 }
 
 // Caveat says what a reader must know before trusting the verdict.

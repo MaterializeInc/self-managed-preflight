@@ -158,6 +158,12 @@ run:
 #   required:   false means the check can never block the verdict.
 #   onFail:     how a failure counts in each mode: fail or warn.
 #   thresholds: the numbers and policies behind pass, warn and fail.
+#
+# Limits on speed are recommendations that still have to be confirmed on more
+# on-prem sites. In the checks that have it, thresholds.tooSlow says how a speed
+# past the "fail" limit counts: warn or fail. Either way the report says that the
+# field team at Materialize should review it before the install. Anything else
+# wrong in those checks, such as failed commits, still counts as a failure.
 # ---------------------------------------------------------------------------
 checks:
   # Required install inputs. A missing one is reported as "missing".
@@ -271,17 +277,17 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {p50PassMs: 5, p99PassMs: 20, p99FailMs: 100, maxFailMs: 1000, minDurationSeconds: 900}
+    thresholds: {p50PassMs: 5, p99PassMs: 20, p99FailMs: 100, maxFailMs: 1000, minDurationSeconds: 900, tooSlow: warn}
   DB-2:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passRateMultiple: 2, failRateMultiple: 1, commitsPerObjectPerSecond: 1, defaultObjects: 4500, achievedFraction: 0.98, minDurationSeconds: 120}
+    thresholds: {passRateMultiple: 2, failRateMultiple: 1, commitsPerObjectPerSecond: 1, defaultObjects: 4500, achievedFraction: 0.98, minDurationSeconds: 120, tooSlow: warn}
   DB-3:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {p50PassMs: 2, p50FailMs: 10}
+    thresholds: {p50PassMs: 2, p50FailMs: 10, tooSlow: warn}
   DB-4:
     enabled: true
     required: true
@@ -364,17 +370,17 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {p50PassMs: 100, p99PassMs: 250, p50FailMs: 250, p99FailMs: 1000, maxFailMs: 10000, minDurationSeconds: 900}
+    thresholds: {p50PassMs: 100, p99PassMs: 250, p50FailMs: 250, p99FailMs: 1000, maxFailMs: 10000, minDurationSeconds: 900, tooSlow: warn}
   OS-5:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passMiBps: 500, failMiBps: 200, minDurationSeconds: 30}
+    thresholds: {passMiBps: 500, failMiBps: 200, minDurationSeconds: 30, tooSlow: warn}
   OS-6:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passMiBps: 200, failMiBps: 100, minDurationSeconds: 30}
+    thresholds: {passMiBps: 200, failMiBps: 100, minDurationSeconds: 30, tooSlow: warn}
   OS-7:
     enabled: true
     required: true
@@ -404,7 +410,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {p50PassMs: 2, p50FailMs: 10, otherSite: fail}
+    thresholds: {p50PassMs: 2, p50FailMs: 10, otherSite: fail, tooSlow: warn}
 
   K8-1:
     enabled: true
@@ -523,7 +529,7 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passIOPS: 50000, failIOPS: 20000, p99PassMs: 2, p99FailMs: 10}
+    thresholds: {passIOPS: 50000, failIOPS: 20000, p99PassMs: 2, p99FailMs: 10, tooSlow: warn}
   SW-7:
     enabled: true
     required: true
@@ -546,12 +552,12 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passGbps: 10, failGbps: 5}
+    thresholds: {passGbps: 10, failGbps: 5, tooSlow: warn}
   NW-4:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {p99PassMs: 1, p99FailMs: 5, otherSite: fail}
+    thresholds: {p99PassMs: 1, p99FailMs: 5, otherSite: fail, tooSlow: warn}
   NW-5:
     enabled: true
     required: true

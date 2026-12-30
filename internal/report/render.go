@@ -23,6 +23,9 @@ func (r *Report) Text(w io.Writer) {
 	for _, b := range r.Blockers {
 		fmt.Fprintf(w, "  - %s\n", b)
 	}
+	if s := r.Review(); s != "" {
+		fmt.Fprintf(w, "\n  !! %s\n\n", s)
+	}
 	if s := r.Caveat(); s != "" {
 		fmt.Fprintf(w, "%s\n", s)
 	}

@@ -513,6 +513,14 @@ func (c *Config) validate() error {
 			}
 		}
 	}
+	for id, ch := range c.Checks {
+		var t struct {
+			TooSlow string `yaml:"tooSlow"`
+		}
+		if ch.Thresholds.Kind != 0 && ch.Thresholds.Decode(&t) == nil && t.TooSlow == "pass" {
+			e = append(e, fmt.Sprintf("checks.%s.thresholds.tooSlow: must be fail or warn", id))
+		}
+	}
 	for i, w := range c.Verdict.AcceptedWarnings {
 		if _, ok := c.Checks[w.Check]; !ok {
 			e = append(e, fmt.Sprintf("verdict.acceptedWarnings[%d]: unknown check %q", i, w.Check))

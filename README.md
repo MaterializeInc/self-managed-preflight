@@ -138,6 +138,10 @@ failed.
 | Missing | The install needs this value and you have not supplied it |
 | Not checked | Could not be tested, or a question was left blank |
 
+A speed far below what we recommend is a warning too. The top of the report lists
+these on their own line, starting "Far slower than recommended". Have the field team at Materialize review them
+before you install.
+
 The answer is READY when nothing required has failed, is missing or is not
 checked, and every warning has been accepted. Record an accepted warning like
 this and run again:
@@ -189,6 +193,29 @@ config:
   run:
     database: {durationSeconds: 60}      # a shorter test
 ```
+
+Limits on speed are recommendations that we are still confirming on more on-prem
+sites, so missing one is a warning by default. To make a result past the "fail"
+limit a failure, set `tooSlow` for the checks you want:
+
+```yaml
+config:
+  checks:
+    DB-1: {thresholds: {tooSlow: fail}}    # commit latency
+    DB-2: {thresholds: {tooSlow: fail}}    # commit rate
+    DB-3: {thresholds: {tooSlow: fail}}    # round trip to the database
+    OS-4: {thresholds: {tooSlow: fail}}    # latency of small object store calls
+    OS-5: {thresholds: {tooSlow: fail}}    # read throughput
+    OS-6: {thresholds: {tooSlow: fail}}    # write throughput
+    OS-12: {thresholds: {tooSlow: fail}}   # round trip to the object store
+    SW-6: {thresholds: {tooSlow: fail}}    # speed of the swap disk
+    NW-3: {thresholds: {tooSlow: fail}}    # bandwidth between nodes
+    NW-4: {thresholds: {tooSlow: fail}}    # round trip between nodes
+```
+
+`tooSlow` covers speed only. Anything else wrong in these checks still fails, such
+as commits that return errors, an object store call that takes over 10 seconds, or
+nodes in different sites.
 
 Two safeguards apply. A setting that does not exist is an error, so a typo cannot
 silently leave a default in place. And the report lists every limit, rule and

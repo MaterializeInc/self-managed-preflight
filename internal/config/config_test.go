@@ -36,16 +36,17 @@ func TestOverride(t *testing.T) {
 
 func TestRejects(t *testing.T) {
 	for name, y := range map[string]string{
-		"unknown setting":              "checks: {DB-1: {thresholds: {p99PassMS: 35}}}",
-		"unknown setting ":             "chekcs: {}",
-		"expected a number":            "checks: {DB-1: {thresholds: {p99PassMs: fast}}}",
-		"must not be negative":         "checks: {DB-1: {thresholds: {p99PassMs: -1}}}",
-		"expected pass, warn or fail":  "checks: {OS-8: {thresholds: {single: maybe}}}",
-		"must be fail or warn":         "checks: {OS-8: {onFail: {production: pass}}}",
-		"needs a named person in both": "verdict: {acceptedWarnings: [{check: DB-1, customer: A}]}",
-		"is not one of":                "answers: {objectStorage: {redundancy: triple}}",
-		"quotes around text":           "checks: {K8-1: {thresholds: {minimum: 1.31}}}",
-		"must be at least 1":           "run: {database: {durationSeconds: 0}}",
+		"unknown setting":               "checks: {DB-1: {thresholds: {p99PassMS: 35}}}",
+		"unknown setting ":              "chekcs: {}",
+		"expected a number":             "checks: {DB-1: {thresholds: {p99PassMs: fast}}}",
+		"must not be negative":          "checks: {DB-1: {thresholds: {p99PassMs: -1}}}",
+		"expected pass, warn or fail":   "checks: {OS-8: {thresholds: {single: maybe}}}",
+		"must be fail or warn":          "checks: {OS-8: {onFail: {production: pass}}}",
+		"tooSlow: must be fail or warn": "checks: {DB-1: {thresholds: {tooSlow: pass}}}",
+		"needs a named person in both":  "verdict: {acceptedWarnings: [{check: DB-1, customer: A}]}",
+		"is not one of":                 "answers: {objectStorage: {redundancy: triple}}",
+		"quotes around text":            "checks: {K8-1: {thresholds: {minimum: 1.31}}}",
+		"must be at least 1":            "run: {database: {durationSeconds: 0}}",
 	} {
 		_, err := Parse([]byte(y))
 		if err == nil || !strings.Contains(err.Error(), strings.TrimSpace(name)) {
