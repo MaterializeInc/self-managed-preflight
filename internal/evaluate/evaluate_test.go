@@ -260,7 +260,9 @@ func TestRatings(t *testing.T) {
 			}
 		}, "", report.Pass},
 		{"K8-8", func(f *Facts) { f.Nodes[0].Peers[0].OffsetMs = 1500 }, "", report.Fail},
-		{"ND-1", func(f *Facts) { f.Kube.Nodes[1].MemGiB = 60 }, "", report.Fail},
+		{"ND-1", func(f *Facts) { f.Kube.Nodes[1].MemGiB = 55 }, "", report.Fail},
+		{"ND-1", func(f *Facts) { f.Kube.Nodes[1].MemGiB = 62.8 }, "", report.Warn}, // sold as 64 GiB
+		{"ND-1", func(f *Facts) { f.Kube.Nodes[1].MemGiB = 62.8 }, "checks: {ND-1: {thresholds: {failGiBPerVCPU: 4}}}", report.Fail},
 		{"ND-1", func(f *Facts) { f.Kube.Nodes[1].MemGiB = 80 }, "", report.Warn},
 		{"ND-2", nil, "inputs: {plannedClusters: [{size: 1600cc, replicas: 1}]}", report.Fail},
 		{"ND-3", nil, "inputs: {plannedClusters: [{size: 400cc, replicas: 4}]}", report.Fail},

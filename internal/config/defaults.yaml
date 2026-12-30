@@ -451,7 +451,9 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {passGiBPerVCPU: 7, failGiBPerVCPU: 4}
+    # Nodes report a little less memory than their nominal size, so one sold with
+    # 4 GiB for each vCPU measures about 3.9. That is meant to be a warning.
+    thresholds: {passGiBPerVCPU: 7, failGiBPerVCPU: 3.5}
   ND-2:
     enabled: true
     required: true
