@@ -73,6 +73,17 @@ type NodeInfo struct {
 	Labels           map[string]string
 }
 
+// OwnPods are the pods K8-9 tries out: the operator, and what it creates.
+var OwnPods = []string{"orchestratord", "environmentd", "clusterd", "balancerd", "console"}
+
+// Admission is whether Kubernetes would accept one of Materialize's pods.
+type Admission struct {
+	Pod, Namespace string
+	Instead        string // why it was not tried in Materialize's own namespace
+	Rejected       string
+	Unknown        string // why there is no answer
+}
+
 type SystemPod struct {
 	Name        string
 	Running     bool
@@ -103,12 +114,14 @@ type Kube struct {
 	CertManagerWhy string
 	CertIssued     bool
 	CertErr        string
-	CertIssuer     string // the configured issuer that was tested, empty for a stand-in
-	TLSSecretFound bool
+	CertIssuer     string             // the configured issuer that was tested, empty for a stand-in
+	TLSCert        *probe.ServingCert // from inputs.tlsSecret, nil if it could not be read
 	TLSSecretErr   string
 	// CertUnknown is set when the checker itself was stopped from finding out,
 	// for example by missing rights, as opposed to finding a problem.
 	CertUnknown bool
+
+	Admission []Admission
 }
 
 type evaluator struct {

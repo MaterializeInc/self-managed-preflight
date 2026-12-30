@@ -102,4 +102,29 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "mz-preflight.name" . }}-tls}
 subjects: {{- list $subject | toYaml | nindent 2 }}
 {{- end }}
+{{- if .Values.rbac.podAdmission }}
+{{- range $ns := list $in.operatorNamespace $in.instanceNamespace | compact | uniq }}
+{{- if ne $ns $.Release.Namespace }}
+---
+# Try out Materialize's own pods, in a dry run.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "mz-preflight.name" $ }}-admission
+  namespace: {{ $ns }}
+  labels: {{- include "mz-preflight.labels" $ | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [create]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "mz-preflight.name" $ }}-admission
+  namespace: {{ $ns }}
+  labels: {{- include "mz-preflight.labels" $ | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ include "mz-preflight.name" $ }}-admission}
+subjects: {{- list $subject | toYaml | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- end }}

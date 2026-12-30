@@ -463,7 +463,8 @@ checks:
     enabled: true
     required: true
     onFail: {production: fail, evaluation: fail}
-    thresholds: {v1CRDWithoutCertManager: warn}
+    # The last three are about the certificate in inputs.tlsSecret.
+    thresholds: {v1CRDWithoutCertManager: warn, warnExpiryDays: 30, wrongHostname: warn, unverified: warn}
   K8-7:
     enabled: true
     required: true
@@ -474,6 +475,22 @@ checks:
     required: true
     onFail: {production: fail, evaluation: fail}
     thresholds: {passMs: 100, failMs: 1000}
+  K8-9:
+    enabled: true
+    required: true
+    onFail: {production: fail, evaluation: fail}
+    thresholds:
+      # The pods could only be tried in the checker's own namespace, where other
+      # policies and quotas may apply.
+      otherNamespace: warn
+      # What each pod asks for, from the operator chart. The largest size in
+      # inputs.plannedClusters replaces the numbers for clusterd.
+      pods:
+        orchestratord: {cpuRequest: 100m, memoryRequest: 512Mi, cpuLimit: "", memoryLimit: 512Mi}
+        environmentd: {cpuRequest: "1", memoryRequest: 4095Mi, cpuLimit: "", memoryLimit: 4Gi}
+        clusterd: {cpuRequest: 500m, memoryRequest: 3881Mi, cpuLimit: 500m, memoryLimit: 3881Mi}
+        balancerd: {cpuRequest: 500m, memoryRequest: 256Mi, cpuLimit: "", memoryLimit: 256Mi}
+        console: {cpuRequest: 500m, memoryRequest: 256Mi, cpuLimit: "", memoryLimit: 256Mi}
 
   ND-1:
     enabled: true

@@ -21,7 +21,7 @@ import (
 
 // Facts reads the cluster without changing it, apart from one short-lived
 // test certificate.
-func (k *Client) Facts(ctx context.Context) *evaluate.Kube {
+func (k *Client) Facts(ctx context.Context, s *probe.Secrets) *evaluate.Kube {
 	f := &evaluate.Kube{Namespaces: map[string]bool{}}
 	if v, err := k.cs.Discovery().ServerVersion(); err == nil {
 		f.Version = v.GitVersion
@@ -63,12 +63,20 @@ func (k *Client) Facts(ctx context.Context) *evaluate.Kube {
 		}
 	}
 	k.rights(ctx, f)
-	if s := k.cfg.Inputs.TLSSecret; s != "" {
-		_, err := k.cs.CoreV1().Secrets(k.cfg.Inputs.InstanceNamespace).Get(ctx, s, metav1.GetOptions{})
-		if f.TLSSecretFound = err == nil; err != nil {
+	if name := k.cfg.Inputs.TLSSecret; name != "" {
+		if k.cfg.Inputs.InstanceNamespace == "" {
+			f.TLSSecretErr, f.CertUnknown = "inputs.instanceNamespace is not set, so it is not known where to look for the TLS secret", true
+			return f
+		}
+		sec, err := k.cs.CoreV1().Secrets(k.cfg.Inputs.InstanceNamespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
 			f.TLSSecretErr = err.Error()
 			f.CertUnknown = !apierrors.IsNotFound(err)
+			return f
 		}
+		h := k.cfg.Inputs.Hostnames
+		cert := s.CheckServingCert(sec.Data, []string{h.SQL, h.Console}, time.Now())
+		f.TLSCert = &cert
 	}
 	return f
 }

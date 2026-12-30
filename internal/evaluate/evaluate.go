@@ -370,7 +370,7 @@ func (e evaluator) inputs() []res {
 	if in.CertificateIssuer.Name != "" && in.CertificateIssuer.Kind != "" {
 		add(r("IN-13", "Certificate issuer", pass, in.CertificateIssuer.Kind+" "+in.CertificateIssuer.Name, "A cert-manager issuer or a TLS secret", "", "K8-6 shows whether it works."))
 	} else if in.TLSSecret != "" {
-		add(r("IN-13", "Certificate issuer", pass, "TLS secret "+in.TLSSecret, "A cert-manager issuer or a TLS secret", "", "K8-6 shows whether it was found."))
+		add(r("IN-13", "Certificate issuer", pass, "TLS secret "+in.TLSSecret, "A cert-manager issuer or a TLS secret", "", "K8-6 shows whether it can be used."))
 	} else {
 		add(r("IN-13", "Certificate issuer", missing, "Not supplied", "A cert-manager issuer or a TLS secret", "Set inputs.certificateIssuer or inputs.tlsSecret."))
 	}
@@ -398,6 +398,9 @@ func (e evaluator) inputs() []res {
 			}
 			names := in.Hostnames.SQL + " and " + in.Hostnames.Console
 			note := "Whether the certificate matches these names can only be seen once Materialize is installed."
+			if in.TLSSecret != "" {
+				note = "K8-6 shows whether the certificate covers these names."
+			}
 			switch {
 			case !tested:
 				add(r("IN-14", "External hostnames", unknown, names+", not looked up", need, ""))
@@ -1290,15 +1293,12 @@ func (e evaluator) kubernetes() []res {
 	}
 
 	// K8-6
-	need = "cert-manager running and able to issue a test certificate, or your own certificates"
+	need = "cert-manager running and able to issue a test certificate, or a usable certificate of your own"
 	switch {
 	case k == nil:
 		unk("K8-6", "Certificates", need)
-	case e.Inputs.TLSSecret != "" && k.TLSSecretFound && e.Inputs.V1CRD == config.Yes && !k.CertManager:
-		add(r("K8-6", "Certificates", e.policy("K8-6", "v1CRDWithoutCertManager"), "TLS secret "+e.Inputs.TLSSecret+" found, but cert-manager is not usable: "+k.CertManagerWhy, need,
-			"Install cert-manager, or give the operator chart a certificate of its own for its webhook.", "The v1 custom resource comes with a webhook, and by default the operator chart gets that certificate from cert-manager."))
-	case e.Inputs.TLSSecret != "" && k.TLSSecretFound:
-		add(r("K8-6", "Certificates", pass, "TLS secret "+e.Inputs.TLSSecret+" found", need, ""))
+	case e.Inputs.TLSSecret != "" && k.TLSCert != nil:
+		add(e.ownCert(k))
 	case k.CertUnknown && !k.CertIssued:
 		add(r("K8-6", "Certificates", unknown, "Not checked: "+join("; ", k.TLSSecretErr, k.CertManagerWhy, k.CertErr), need, "Fix that and run again."))
 	case !k.CertIssued && k.TLSSecretErr+k.CertManagerWhy+k.CertErr == "":
@@ -1364,12 +1364,122 @@ func (e evaluator) kubernetes() []res {
 		}
 		add(x)
 	}
+
+	add(e.admission())
 	return out
 }
 
 // join joins the parts that are not empty.
 func join(sep string, parts ...string) string {
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), sep)
+}
+
+// LargestProcess is the size of the biggest process of the planned clusters.
+func LargestProcess(c *config.Config) (cpu, memMiB float64) {
+	_, _, _, cpu, memMiB, _ = evaluator{c, nil}.processes()
+	return
+}
+
+// ownCert rates the certificate in inputs.tlsSecret.
+func (e evaluator) ownCert(k *Kube) res {
+	c, days := k.TLSCert, e.Num("K8-6", "warnExpiryDays")
+	secret := "TLS secret " + e.Inputs.TLSSecret
+	x := r("K8-6", "Certificates", pass, "", "A certificate with its key that covers your hostnames, leads to a trusted CA and lasts more than "+n(days)+" days", "")
+	left := c.NotAfter.Sub(e.f.Now).Hours() / 24
+	switch {
+	case c.Problem != "":
+		x.Status, x.Measured = fail, secret+" cannot be used: "+c.Problem
+		x.Fix = "Store the certificate as tls.crt, followed by any intermediate ones, and its unencrypted key as tls.key."
+		return x
+	case left <= 0:
+		x.Status, x.Measured, x.Fix = fail, "The certificate in "+secret+" expired on "+c.NotAfter.Format("2006-01-02"), "Renew it."
+		return x
+	case e.f.Now.Before(c.NotBefore):
+		x.Status, x.Measured, x.Fix = fail, "The certificate in "+secret+" is not valid until "+c.NotBefore.Format("2006-01-02 15:04 MST"), "Wait until then, or have a new one issued."
+		return x
+	}
+	x.Measured = secret + ": valid until " + c.NotAfter.Format("2006-01-02")
+	var fixes []string
+	if e.val(&x, "daysLeft", left, days); left < days {
+		x.Status = warn
+		fixes = append(fixes, "Renew the certificate before the install.")
+	}
+	other := func(s report.Status, found, fix string, notes ...string) {
+		x.Measured += ". " + found
+		if s != pass {
+			x.Status, x.OtherCause = worst(x.Status, s), true
+			fixes = append(fixes, fix)
+		}
+		x.Notes = append(x.Notes, notes...)
+	}
+	if len(c.WrongFor) > 0 {
+		other(e.policy("K8-6", "wrongHostname"), "It does not cover "+strings.Join(c.WrongFor, " or "), "Have a certificate issued for every name in inputs.hostnames.")
+	}
+	if e.Inputs.Hostnames.SQL == "" && e.Inputs.Hostnames.Console == "" {
+		x.Notes = append(x.Notes, "It was not compared with any hostname, because inputs.hostnames is blank.")
+	}
+	if c.Unverified != "" {
+		other(e.policy("K8-6", "unverified"), "It could not be traced to a trusted CA: "+c.Unverified, "Add the missing intermediate certificates to tls.crt, or put your private CA in ca-bundle.pem.",
+			"Clients that check certificates will refuse it, unless they trust its CA.")
+	}
+	if e.Inputs.V1CRD == config.Yes && !k.CertManager {
+		other(e.policy("K8-6", "v1CRDWithoutCertManager"), "cert-manager is not usable: "+k.CertManagerWhy, "Install cert-manager, or give the operator chart a certificate of its own for its webhook.",
+			"The v1 custom resource comes with a webhook, and by default the operator chart gets that certificate from cert-manager.")
+	}
+	x.Fix = strings.Join(fixes, " ")
+	return x
+}
+
+// admission rates whether Kubernetes would let Materialize's own pods in.
+func (e evaluator) admission() res {
+	x := r("K8-9", "Materialize's pods are allowed", pass, "", "Policies, quotas and webhooks accept the pods Materialize will create", "")
+	k := e.f.Kube
+	if k == nil || len(k.Admission) == 0 {
+		w := join("; ", e.f.KubeWhy, e.f.NodesWhy)
+		if w == "" {
+			w = "the test did not run"
+		}
+		x.Status, x.Measured, x.Fix = unknown, "Not measured: "+w, "Fix that and run again."
+		return x
+	}
+	var no, maybe, ok []string
+	instead := map[string]bool{}
+	for _, a := range k.Admission {
+		switch {
+		case a.Unknown != "":
+			maybe = append(maybe, a.Pod)
+			x.Notes = append(x.Notes, "No answer for "+a.Pod+": "+a.Unknown)
+		case a.Rejected != "" && a.Instead != "":
+			maybe = append(maybe, a.Pod)
+			x.Notes = append(x.Notes, "Refused for "+a.Pod+", but only in the checker's own namespace: "+a.Rejected)
+		case a.Rejected != "":
+			no = append(no, a.Pod)
+			x.Notes = append(x.Notes, "Refused for "+a.Pod+" in "+a.Namespace+": "+a.Rejected)
+		default:
+			ok = append(ok, a.Pod)
+		}
+		if a.Instead != "" && !instead[a.Instead] {
+			instead[a.Instead] = true
+			x.Notes = append(x.Notes, "Tried in "+a.Namespace+" instead, because "+a.Instead+".")
+		}
+	}
+	const real = "Create Materialize's namespaces with their policies, name them in the inputs, and let the checker create pods there. With Helm, set rbac.podAdmission to true."
+	switch {
+	case len(no) > 0:
+		x.Status, x.Measured = fail, "Refused: "+strings.Join(no, ", ")
+		x.Fix = "Change the policy or quota in the notes, or exempt Materialize's namespaces from it."
+		x.Notes = append(x.Notes, "These were single test pods in a dry run. If a policy only objects to pods without an owner, it will not stop Materialize.")
+	case len(maybe) > 0:
+		x.Status, x.Measured, x.Fix = unknown, "No clear answer for "+strings.Join(maybe, ", "), "Fix what the notes say and run again."
+		if len(instead) > 0 {
+			x.Fix = real
+		}
+	case len(instead) > 0:
+		x.Status, x.Measured, x.Fix = e.policy("K8-9", "otherNamespace"), "Accepted, but not all were tried in Materialize's own namespaces", real
+	default:
+		x.Measured = "Accepted in a dry run: " + strings.Join(ok, ", ")
+	}
+	return x
 }
 
 // speed applies the tooSlow policy to a result that was only rated on speed.
