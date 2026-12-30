@@ -178,7 +178,7 @@ const spread = 16
 
 func swapLoad(ctx context.Context, mem []byte, free chan int, threads int, d time.Duration, h *stats.Hist) (reads, all float64, err error) {
 	const chunk = mib
-	var waits atomic.Uint64
+	var waits, changed atomic.Uint64
 	var firstErr atomic.Value
 	in0, out0, err := swapActivity()
 	if err != nil {
@@ -216,6 +216,7 @@ func swapLoad(ctx context.Context, mem []byte, free chan int, threads int, d tim
 					t := time.Now()
 					*p++ // reads the page back in and makes it need writing again
 					took := time.Since(t)
+					changed.Add(1)
 					if now := faults(); now != before {
 						before = now
 						h.Add(took)
@@ -232,11 +233,12 @@ func swapLoad(ctx context.Context, mem []byte, free chan int, threads int, d tim
 	wg.Wait()
 	secs := time.Since(t0).Seconds()
 	in1, out1, _ := swapActivity()
-	// The kernel's counters cover the whole machine and our own count is only
-	// ours, so take the smaller figure for each direction.
-	mine := float64(waits.Load())
-	reads = min(mine, float64(in1-in0)) / secs
-	all = reads + min(mine, float64(out1-out0))/secs
+	// The kernel's counters cover the whole machine and our own counts are only
+	// ours, so take the smaller figure for each direction. Every page we change
+	// has to be written, also the few that were still in memory and so did not
+	// have to be read first.
+	reads = min(float64(waits.Load()), float64(in1-in0)) / secs
+	all = reads + min(float64(changed.Load()), float64(out1-out0))/secs
 	if e, ok := firstErr.Load().(error); ok {
 		return reads, all, e
 	}
