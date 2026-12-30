@@ -204,7 +204,7 @@ func Run(ctx context.Context, c *config.Config, s *probe.Secrets, o Options) (bo
 
 func inCluster(ctx context.Context, c *config.Config, s *probe.Secrets, sp probe.Spec, k *cluster.Client, f *evaluate.Facts, logf func(string, ...any)) {
 	logf("reading the state of the cluster")
-	f.Kube = k.Facts(ctx)
+	f.Kube = k.Facts(ctx, s)
 	for _, n := range f.Kube.Nodes {
 		if n.Target {
 			f.Nodes = append(f.Nodes, evaluate.Node{Name: n.Name})
@@ -238,6 +238,9 @@ func inCluster(ctx context.Context, c *config.Config, s *probe.Secrets, sp probe
 	case len(f.Nodes) > c.Run.MaxNodes:
 		f.NodesWhy = fmt.Sprintf("%d nodes match, more than run.maxNodes allows", len(f.Nodes))
 		noNodes(f.NodesWhy)
+	}
+	if anyOn(c, "K8-9") {
+		k.Admission(ctx, f.Kube, Images(c))
 	}
 	if anyOn(c, "K8-6") {
 		k.Certificate(ctx, f.Kube)

@@ -68,6 +68,9 @@ func good() *Facts {
 	}
 	f.Kube = &Kube{Version: "v1.36.1+x", SystemPods: []SystemPod{{Name: "dns", Running: true}}, Created: now.AddDate(0, -3, 0),
 		Namespaces: map[string]bool{"materialize": true, "materialize-environment": true}, RightsKnown: true, CertManager: true, CertIssued: true, CertIssuer: "ClusterIssuer ca"}
+	for _, p := range OwnPods {
+		f.Kube.Admission = append(f.Kube.Admission, Admission{Pod: p, Namespace: "materialize-environment"})
+	}
 	names := []string{"n1", "n2", "n3"}
 	for i, n := range names {
 		f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: n, Ready: true, Selected: true, Target: true, Arch: "amd64", CPU: 16, MemGiB: 125, FreeCPU: 15, FreeMiB: 120000,
@@ -166,6 +169,7 @@ func TestMissingEvidenceBlocks(t *testing.T) {
 		"peers":      func(f *Facts) { f.Nodes[1].Peers, f.Nodes[1].PeersWhy = nil, "x" },
 		"images":     func(f *Facts) { f.Nodes[1].Images = nil },
 		"rights":     func(f *Facts) { f.Kube.RightsKnown = false },
+		"admission":  func(f *Facts) { f.Kube.Admission = nil },
 		"versions":   func(f *Facts) { f.S3.RestoreTested, f.S3.VersioningStatus = false, "" },
 	} {
 		f := good()
@@ -174,6 +178,10 @@ func TestMissingEvidenceBlocks(t *testing.T) {
 			t.Errorf("%s: ready without evidence", name)
 		}
 	}
+}
+
+func cert(f *Facts) *probe.ServingCert {
+	return &probe.ServingCert{NotBefore: f.Now.AddDate(0, -1, 0), NotAfter: f.Now.AddDate(1, 0, 0)}
 }
 
 func TestRatings(t *testing.T) {
@@ -262,10 +270,25 @@ func TestRatings(t *testing.T) {
 		{"K8-4", func(f *Facts) { f.Kube.RightsMayNotGrant = true }, "", report.Warn},
 		{"K8-6", func(f *Facts) { f.Kube.CertIssuer = "" }, "", report.NotChecked},
 		{"K8-6", func(f *Facts) {
-			f.Kube.CertManager, f.Kube.CertIssued, f.Kube.TLSSecretFound = false, false, true
+			f.Kube.CertManager, f.Kube.CertIssued, f.Kube.TLSCert = false, false, cert(f)
 		}, "inputs: {tlsSecret: x}", report.Pass},
+		{"K8-6", func(f *Facts) { f.Kube.TLSCert = &probe.ServingCert{Problem: "no key"} }, "inputs: {tlsSecret: x}", report.Fail},
+		{"K8-6", func(f *Facts) { f.Kube.TLSCert = cert(f); f.Kube.TLSCert.NotAfter = f.Now.Add(-time.Hour) }, "inputs: {tlsSecret: x}", report.Fail},
+		{"K8-6", func(f *Facts) { f.Kube.TLSCert = cert(f); f.Kube.TLSCert.NotBefore = f.Now.Add(time.Hour) }, "inputs: {tlsSecret: x}", report.Fail},
+		{"K8-6", func(f *Facts) { f.Kube.TLSCert = cert(f); f.Kube.TLSCert.NotAfter = f.Now.AddDate(0, 0, 9) }, "inputs: {tlsSecret: x}", report.Warn},
+		{"K8-6", func(f *Facts) { f.Kube.TLSCert = cert(f); f.Kube.TLSCert.WrongFor = []string{"sql"} }, "inputs: {tlsSecret: x}", report.Warn},
+		{"K8-6", func(f *Facts) { f.Kube.TLSCert = cert(f); f.Kube.TLSCert.Unverified = "x" }, "inputs: {tlsSecret: x}", report.Warn},
+		{"K8-6", func(f *Facts) { f.Kube.TLSCert = cert(f); f.Kube.TLSCert.Unverified = "x" }, "{inputs: {tlsSecret: x}, checks: {K8-6: {thresholds: {unverified: fail}}}}", report.Fail},
+		{"K8-6", func(f *Facts) { f.Kube.CertIssued, f.Kube.TLSSecretErr, f.Kube.CertUnknown = false, "forbidden", true }, "inputs: {tlsSecret: x}", report.NotChecked},
+		{"K8-9", func(f *Facts) { f.Kube.Admission = nil }, "", report.NotChecked},
+		{"K8-9", func(f *Facts) { f.Kube.Admission[1].Rejected = "denied" }, "", report.Fail},
+		{"K8-9", func(f *Facts) { f.Kube.Admission[1].Unknown = "timeout" }, "", report.NotChecked},
+		{"K8-9", func(f *Facts) { f.Kube.Admission[1].Instead = "no such namespace" }, "", report.Warn},
+		{"K8-9", func(f *Facts) {
+			f.Kube.Admission[1].Instead, f.Kube.Admission[1].Rejected = "no such namespace", "denied"
+		}, "", report.NotChecked},
 		{"K8-6", func(f *Facts) {
-			f.Kube.CertManager, f.Kube.CertIssued, f.Kube.TLSSecretFound = false, false, true
+			f.Kube.CertManager, f.Kube.CertIssued, f.Kube.TLSCert = false, false, cert(f)
 		}, "inputs: {tlsSecret: x, v1CRD: yes}", report.Warn},
 		{"IN-11", func(f *Facts) {
 			f.Kube.Nodes = append(f.Kube.Nodes, NodeInfo{Name: "n4", Ready: true, Selected: true, Unusable: "it is cordoned"})

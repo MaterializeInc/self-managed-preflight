@@ -30,7 +30,9 @@ These hold even if someone asks for a quick pass.
    swap up to 1 GiB for 30 seconds.
    A Helm install creates a job, a service account, a role in its namespace and a
    read-only cluster role. If the inputs name an `Issuer` or a TLS secret, it also
-   creates a small role in the Materialize namespace. The test pods and a test
+   creates a small role in the Materialize namespace. `rbac.podAdmission: true` lets
+   the checker create pods in Materialize's namespaces, and so reach every Secret
+   there. Say so before you suggest it, and turn it off after the run. The test pods and a test
    certificate are removed at the end.
 4. **Never invent an answer.** Everything under `inputs` and `answers` must come
    from the person or from something you looked up and showed them. Leave the

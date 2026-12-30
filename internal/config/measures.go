@@ -30,6 +30,7 @@ var Measures = map[string]map[string]Better{
 	"OS-7":  {"errorPercent": LowerIsBetter, "seconds": HigherIsBetter},
 	"OS-10": {"timesExpectedData": HigherIsBetter},
 	"OS-12": {"p50Ms": LowerIsBetter},
+	"K8-6":  {"daysLeft": HigherIsBetter},
 	"K8-8":  {"differenceMs": LowerIsBetter},
 	"ND-1":  {"GiBPerVCPU": HigherIsBetter},
 	"ND-3":  {"timesPlan": HigherIsBetter},

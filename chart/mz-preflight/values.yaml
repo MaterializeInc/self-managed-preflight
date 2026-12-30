@@ -43,6 +43,13 @@ rbac:
   # The cluster role that lists nodes and pods. Without it nothing about the
   # nodes can be checked, but the database and object store still are.
   clusterWide: true
+  # Lets K8-9 ask Kubernetes, in a dry run, whether it would accept
+  # Materialize's pods in the two namespaces named in config.inputs, which must
+  # exist. Kubernetes has no right for dry runs alone, so this one allows
+  # creating pods there, and so reaching every Secret in them. Turn it off again
+  # after the run. Without it the pods are tried in this namespace, and K8-9
+  # gives a warning.
+  podAdmission: false
 serviceAccount:
   create: true
   name: ""

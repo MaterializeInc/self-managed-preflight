@@ -124,7 +124,7 @@ func TestWhichNodesCount(t *testing.T) {
 		},
 	} {
 		k, _ := testClient(t, c.conf, c.nodes...)
-		f := k.Facts(context.Background())
+		f := k.Facts(context.Background(), &probe.Secrets{})
 		got := map[string][]string{}
 		for _, n := range f.Nodes {
 			for what, on := range map[string]bool{"target": n.Target, "unusable": n.Unusable != "", "left out": n.LeftOut != "", "open plane": n.OpenControlPlane} {
@@ -148,7 +148,7 @@ func TestWhichNodesCount(t *testing.T) {
 func TestPodsThatCannotBeListedOnlyHideFreeCapacity(t *testing.T) {
 	k, cs := testClient(t, "", node("a"), node("b"))
 	deny(cs, "list", "pods", metav1.NamespaceAll)
-	f := k.Facts(context.Background())
+	f := k.Facts(context.Background(), &probe.Secrets{})
 	if len(f.Nodes) != 2 || !f.Nodes[0].Target || f.NodesErr != "" || !strings.Contains(f.PodsErr, "not allowed") {
 		t.Errorf("%+v", f)
 	}
@@ -164,7 +164,7 @@ func TestOldFailedPodsAreIgnored(t *testing.T) {
 	}
 	k, _ := testClient(t, "", node("a"), pod("evicted", corev1.PodFailed, true), pod("dns", corev1.PodRunning, true), pod("alone", corev1.PodFailed, false), pod("stuck", corev1.PodPending, true))
 	state := map[string]bool{}
-	for _, p := range k.Facts(context.Background()).SystemPods {
+	for _, p := range k.Facts(context.Background(), &probe.Secrets{}).SystemPods {
 		state[p.Name] = p.Running
 	}
 	if len(state) != 3 || !state["kube-system/dns"] || state["kube-system/alone"] || state["kube-system/stuck"] {
@@ -189,7 +189,7 @@ func TestInstallerRights(t *testing.T) {
 			r.Status.Allowed = slices.Contains(c.may, r.Spec.ResourceAttributes.Verb+" "+r.Spec.ResourceAttributes.Resource)
 			return true, r, nil
 		})
-		if f := k.Facts(context.Background()); !f.RightsKnown || len(f.RightsMissing) != c.missing || f.RightsMayNotGrant != c.unsure {
+		if f := k.Facts(context.Background(), &probe.Secrets{}); !f.RightsKnown || len(f.RightsMissing) != c.missing || f.RightsMayNotGrant != c.unsure {
 			t.Errorf("%s: %+v", name, f)
 		}
 	}

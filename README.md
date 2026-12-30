@@ -292,6 +292,16 @@ Some other settings that sites often need:
   will run. Without a selector, control-plane nodes are left out, and IN-11 warns
   if Materialize's pods could still land there. A chosen node that cannot be used
   now fails IN-11.
+- **Pod policies and quotas.** K8-9 asks Kubernetes, in a dry run that creates
+  nothing, whether it would accept pods like Materialize's own. To try them in the
+  namespaces Materialize will use, create those first and set
+  `rbac.podAdmission: true` in the chart. This lets the checker create pods there,
+  and so reach every Secret in them, so turn it off after the run. Without it the
+  pods are tried in the checker's own namespace, which is a warning. With Docker,
+  your own rights are used.
+- **Your own certificate.** If you name a TLS secret in `inputs.tlsSecret`, K8-6 checks
+  that the key fits, the dates, that it covers `inputs.hostnames`, and that it leads
+  to a public CA or one in `ca-bundle.pem`.
 - **A monitoring user** in the database: list it in
   `checks.DB-12.thresholds.ignoreUsers`.
 - **A service mesh.** Put the annotation or label that turns the proxy off in the chart's
@@ -360,7 +370,8 @@ allows it. It does not change bucket settings.
 write its report, and delete the Secret of its test certificate. Across the cluster
 it can only list nodes and pods, look up namespaces, and ask what the installer is
 allowed to do. In the Materialize namespace it can read the one TLS secret you name,
-and create a test certificate if you name an `Issuer`. It has no right to read other
+and create a test certificate if you name an `Issuer`. With `rbac.podAdmission` it can
+also create pods in the operator and Materialize namespaces. It has no right to read other
 Secrets directly, but because it can start pods, it could reach any Secret in its own
 namespace. That is why it should have one to itself.
 See [`rbac.yaml`](chart/mz-preflight/templates/rbac.yaml).
@@ -395,6 +406,9 @@ kubectl -n mz-preflight delete secret mz-preflight
   `run.swap.method: path` with a directory on that disk.
 - **Kubelet settings** are worked out from how a pod behaves. Reading them
   directly would need much wider rights.
+- **Pod admission** (K8-9) tries one pod of each kind, built like the operator
+  chart's defaults. It does not add them up against a quota, and does not see
+  settings you change in that chart.
 - **Read speed** can be flattered by the object store's memory cache.
 - **The installer's rights** (K8-4) are checked when you name the person or
   account in `inputs.installer`. Otherwise, answer the question yourself.
