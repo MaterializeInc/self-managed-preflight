@@ -144,9 +144,9 @@ run:
   swap:
     method: auto                # auto (use swap itself), path (scratch file) or off
     path: ""                    # host directory on the swap disk, for method: path
-    durationSeconds: 30
+    durationSeconds: 30         # half for speed, half for latency
     sizeMiB: 1024
-    concurrency: 64
+    concurrency: 64             # threads for speed; latency uses one for each CPU
   probe:
     cpuRequest: 100m
     memoryRequest: 256Mi

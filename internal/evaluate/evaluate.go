@@ -1575,7 +1575,7 @@ func (e evaluator) swap() []res {
 			put(6, unknown, x.Name, "not measured, "+s.Skipped, "Fix swap first (SW-2 to SW-4) and run again, or set run.swap.method to path.")
 		default:
 			st := worst(highGood(s.IOPS, num("passIOPS"), num("failIOPS")), lowGood(s.Latency.P99, num("p99PassMs"), num("p99FailMs")))
-			put(6, st, x.Name, fmt.Sprintf("%s IOPS, p99 %s ms", n(math.Round(s.IOPS)), n(s.Latency.P99)), "Use a faster local NVMe disk for swap, and check that nothing else uses it.")
+			put(6, st, x.Name, fmt.Sprintf("%s IOPS, and p99 %s ms with %d threads", n(math.Round(s.IOPS)), n(s.Latency.P99), s.Threads), "Use a faster local NVMe disk for swap, and check that nothing else uses it.")
 		}
 		var diffs []string
 		st := pass

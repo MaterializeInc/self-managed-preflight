@@ -392,9 +392,15 @@ func (res *S3Result) held(ctx context.Context, r *s3Run) {
 func (res *S3Result) rtt(ctx context.Context, r *s3Run) {
 	host, port := r.o.hostPort()
 	h := &stats.Hist{}
+	// Look the name up once: the distance to the store is what counts here,
+	// and in a pod one lookup can take longer than the round trip.
+	ips, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return
+	}
 	for i := 0; i < 100 && ctx.Err() == nil; i++ {
 		t := time.Now()
-		c, err := net.DialTimeout("tcp", net.JoinHostPort(host, port), 10*time.Second)
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(ips[0], port), 10*time.Second)
 		if err != nil {
 			continue
 		}

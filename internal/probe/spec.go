@@ -97,7 +97,15 @@ func (s *Secrets) ForProbe() map[string][]byte {
 
 // Sensitive lists every value that must never be shown.
 func (s *Secrets) Sensitive() []string {
-	out := []string{s.MetadataURL, s.ObjectStoreURL, s.LicenseKey, s.RestoreAccessKeyID, s.RestoreSecretAccessKey, s.AdminPassword}
+	out := []string{s.MetadataURL, s.ObjectStoreURL, s.LicenseKey, s.RestoreSecretAccessKey, s.AdminPassword}
+	// An access key ID is only a name. Generated ones are masked anyway, but
+	// masking one like "materialize" would blank that word all over the report.
+	id := func(v string) {
+		if len(v) >= 16 {
+			out = append(out, v)
+		}
+	}
+	id(s.RestoreAccessKeyID)
 	for _, raw := range []string{s.MetadataURL, s.ObjectStoreURL} {
 		// Userinfo is taken apart by hand too, so that a malformed URL cannot
 		// leak through the parser's own error message.
@@ -122,7 +130,8 @@ func (s *Secrets) Sensitive() []string {
 		}
 	}
 	if s3, err := ParseS3URL(s.ObjectStoreURL); err == nil {
-		out = append(out, s3.AccessKey, s3.SecretKey)
+		id(s3.AccessKey)
+		out = append(out, s3.SecretKey)
 	}
 	return out
 }

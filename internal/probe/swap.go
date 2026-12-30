@@ -27,6 +27,7 @@ type SwapResult struct {
 	ReadIOPS float64       `json:"readIOPS"`
 	IOPS     float64       `json:"iops"` // reads and writes together
 	Latency  stats.Summary `json:"latency"`
+	Threads  int           `json:"threads"` // at once while Latency was measured
 	Seconds  float64       `json:"seconds"`
 	Skipped  string        `json:"skipped,omitempty"`
 	Error    string        `json:"error,omitempty"`
@@ -136,18 +137,56 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, cgroup 
 		r.Skipped = "the kernel did not move the test memory to swap"
 		return nil
 	}
-	h := &stats.Hist{}
-	var waits atomic.Uint64
-	var firstErr atomic.Value
 	free := make(chan int, n)
 	for _, i := range mrand.Perm(n) {
 		free <- i
 	}
-	in0, out0, _ := swapActivity()
+	r.Method = "swap"
+	if err := r.twice(run, func(threads int, d time.Duration, h *stats.Hist) (reads, all float64, err error) {
+		return swapLoad(ctx, mem, free, threads, d, h)
+	}); err != nil {
+		return err
+	}
+	if r.ReadIOPS*r.Seconds/2 < 1000 || r.Latency.Count == 0 {
+		r.Skipped = "too few of the test's reads had to wait for the swap disk"
+	}
+	return nil
+}
+
+// twice measures speed with many threads at once, to find what the disk can
+// do, and then waiting time with one thread for each CPU, which is about as
+// many as can wait for memory in a Materialize process. With many more, each
+// thread mostly waits for the others, and even a fast disk looks slow.
+func (r *SwapResult) twice(run config.SwapRun, load func(int, time.Duration, *stats.Hist) (reads, all float64, err error)) error {
+	d := time.Duration(run.DurationSeconds) * time.Second / 2
 	t0 := time.Now()
-	d := time.Duration(run.DurationSeconds) * time.Second
+	var err error
+	if r.ReadIOPS, r.IOPS, err = load(run.Concurrency, d, &stats.Hist{}); err != nil {
+		return err
+	}
+	h := &stats.Hist{}
+	r.Threads = min(run.Concurrency, runtime.NumCPU())
+	_, _, err = load(r.Threads, d, h)
+	r.Seconds, r.Latency = time.Since(t0).Seconds(), h.Summary()
+	return err
+}
+
+// spread keeps the pages touched in one visit further apart than the kernel
+// reads ahead (8 pages by default). Nobody waits for a page that was read
+// ahead, so it would go uncounted while still keeping the disk busy.
+const spread = 16
+
+func swapLoad(ctx context.Context, mem []byte, free chan int, threads int, d time.Duration, h *stats.Hist) (reads, all float64, err error) {
+	const chunk = mib
+	var waits atomic.Uint64
+	var firstErr atomic.Value
+	in0, out0, err := swapActivity()
+	if err != nil {
+		return 0, 0, err
+	}
+	t0 := time.Now()
 	var wg sync.WaitGroup
-	for range run.Concurrency {
+	for range threads {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -158,7 +197,6 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, cgroup 
 				unix.Getrusage(unix.RUSAGE_THREAD, &u)
 				return u.Majflt
 			}
-			order := make([]int, chunk/page)
 			for ctx.Err() == nil && time.Since(t0) < d {
 				var i int
 				select {
@@ -168,16 +206,13 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, cgroup 
 					continue
 				}
 				b := mem[i*chunk : (i+1)*chunk]
-				for j := range order {
-					order[j] = j
-				}
-				mrand.Shuffle(len(order), func(a, z int) { order[a], order[z] = order[z], order[a] })
+				first := mrand.IntN(spread)
 				before := faults()
-				for _, j := range order {
+				for _, j := range mrand.Perm(chunk / page / spread) {
 					if time.Since(t0) >= d {
 						break
 					}
-					p := (*uint64)(unsafe.Pointer(&b[j*page]))
+					p := (*uint64)(unsafe.Pointer(&b[(first+j*spread)*page]))
 					t := time.Now()
 					*p++ // reads the page back in and makes it need writing again
 					took := time.Since(t)
@@ -197,20 +232,15 @@ func (r *SwapResult) swapMemory(ctx context.Context, run config.SwapRun, cgroup 
 	wg.Wait()
 	secs := time.Since(t0).Seconds()
 	in1, out1, _ := swapActivity()
-	r.Method, r.Seconds, r.Latency = "swap", secs, h.Summary()
 	// The kernel's counters cover the whole machine and our own count is only
 	// ours, so take the smaller figure for each direction.
 	mine := float64(waits.Load())
-	if mine < 1000 {
-		r.Skipped = "too few of the test's reads had to wait for the swap disk"
-		return nil
-	}
-	r.ReadIOPS = min(mine, float64(in1-in0)) / secs
-	r.IOPS = r.ReadIOPS + min(mine, float64(out1-out0))/secs
+	reads = min(mine, float64(in1-in0)) / secs
+	all = reads + min(mine, float64(out1-out0))/secs
 	if e, ok := firstErr.Load().(error); ok {
-		return e
+		return reads, all, e
 	}
-	return ctx.Err()
+	return reads, all, ctx.Err()
 }
 
 func pageOut(b []byte) error {
@@ -257,13 +287,17 @@ func (r *SwapResult) scratchFile(ctx context.Context, run config.SwapRun, dir st
 		return fmt.Errorf("the scratch file cannot be opened for direct access: %w", err)
 	}
 	defer unix.Close(fd)
-	h := &stats.Hist{}
-	var ops, reads atomic.Uint64
+	return r.twice(run, func(threads int, d time.Duration, h *stats.Hist) (float64, float64, error) {
+		return fileLoad(ctx, fd, size, threads, d, h)
+	})
+}
+
+func fileLoad(ctx context.Context, fd int, size int64, threads int, d time.Duration, h *stats.Hist) (reads, all float64, err error) {
+	var nAll, nReads atomic.Uint64
 	var firstErr atomic.Value
 	t0 := time.Now()
-	d := time.Duration(run.DurationSeconds) * time.Second
 	var wg sync.WaitGroup
-	for w := range run.Concurrency {
+	for w := range threads {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -277,7 +311,7 @@ func (r *SwapResult) scratchFile(ctx context.Context, run config.SwapRun, dir st
 				var err error
 				if i%2 == 0 {
 					_, err = unix.Pread(fd, b, off)
-					reads.Add(1)
+					nReads.Add(1)
 				} else {
 					_, err = unix.Pwrite(fd, b, off)
 				}
@@ -286,15 +320,15 @@ func (r *SwapResult) scratchFile(ctx context.Context, run config.SwapRun, dir st
 					return
 				}
 				h.Add(time.Since(t))
-				ops.Add(1)
+				nAll.Add(1)
 			}
 		}()
 	}
 	wg.Wait()
-	r.Seconds, r.Latency = time.Since(t0).Seconds(), h.Summary()
-	r.IOPS, r.ReadIOPS = float64(ops.Load())/r.Seconds, float64(reads.Load())/r.Seconds
+	secs := time.Since(t0).Seconds()
+	reads, all = float64(nReads.Load())/secs, float64(nAll.Load())/secs
 	if e, ok := firstErr.Load().(error); ok {
-		return e
+		return reads, all, e
 	}
-	return ctx.Err()
+	return reads, all, ctx.Err()
 }
