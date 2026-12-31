@@ -12,7 +12,7 @@ const InProgress = "IN PROGRESS"
 
 // Start marks a report as unfinished.
 func (r *Report) Start() {
-	r.Schema, r.Ready, r.Verdict = SchemaVersion, false, InProgress
+	r.Schema, r.Stage, r.Ready, r.Verdict = SchemaVersion, Stage, false, InProgress
 	r.Blockers = []string{"This run has not finished. If its job has already ended, the run was cut short and says nothing about the environment, so run it again"}
 	r.Components, r.Environment = []Component{}, []Fact{}
 }

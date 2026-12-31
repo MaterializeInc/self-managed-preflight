@@ -28,9 +28,12 @@ var version = "dev"
 
 const usage = `Checks that an environment is ready for a self-managed Materialize install.
 
+` + report.BetaNotice + `
+
   preflight run           run every check and write the report
   preflight check-config  check configuration files without testing anything
   preflight defaults      print the default configuration, thresholds included
+  preflight example       print a values file to fill in
   preflight cleanup       remove test data left by a run that was killed
   preflight guide         print the guide for AI agents: rules, steps, report format
   preflight version
@@ -61,6 +64,8 @@ func main() {
 		err = checkConfig(os.Args[2:])
 	case "defaults":
 		_, err = os.Stdout.Write(config.DefaultsYAML)
+	case "example":
+		fmt.Print(preflight.Example)
 	case "guide":
 		fmt.Print(preflight.Guide)
 	case "cleanup":
@@ -68,7 +73,7 @@ func main() {
 	case "probe":
 		err = probeCmd(ctx, os.Args[2:])
 	case "version":
-		fmt.Println(version)
+		fmt.Printf("%s (%s)\n", version, report.Stage)
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:

@@ -3,7 +3,12 @@
 This repository checks whether an environment is ready for a self-managed
 Materialize install. This file tells an AI agent how to run the checker for
 someone and explain the result. The same text is in the image: run
-`docker run --rm IMAGE guide`.
+`docker run --rm IMAGE guide`. The published image is `materialize/mz-preflight`
+on Docker Hub, and it has no `latest` tag.
+
+**The checker is in beta.** Say so when you start and when you explain a result.
+Its checks and limits may still change, so the person should go over the result,
+READY included, with their contact at Materialize before they install.
 
 ## Rules
 
@@ -52,12 +57,13 @@ These hold even if someone asks for a quick pass.
 [README.md](README.md) has the exact commands, for Helm and for Docker. In short:
 
 1. **Find out what is there.** Ask which cluster (`kubectl config
-   current-context`), which namespace, and where the checker's image is. The checker
-   should have a namespace to itself, not the one Materialize will use. If
-   there is no image yet, the README shows how to build one. If you cannot
+   current-context`), which namespace, and whether it can pull from Docker Hub. If
+   it cannot, the README shows how to copy the image. The checker should have a
+   namespace to itself, not the one Materialize will use. If you cannot
    reach the cluster, stop and ask. Do not look for other credentials. You can
    still do steps 2 to 4.
-2. **Collect the inputs.** Copy `examples/values.yaml` to `my-values.yaml` and
+2. **Collect the inputs.** Copy `examples/values.yaml`, or the output of
+   `docker run --rm IMAGE example`, to `my-values.yaml` and
    go through it with the person, a few related questions at a time. Its
    comments give the allowed values. Look up what you can with read-only
    commands, such as node labels, and confirm it with them. Leave `mode` at
@@ -97,6 +103,7 @@ back for the real run.
 | Field | Meaning |
 |---|---|
 | `ready`, `verdict` | The overall answer. Do not work out your own. `IN PROGRESS` means the run is not over, or was killed |
+| `stage` | `beta` until the checks and limits have settled |
 | `runName`, `runId`, `started` | Which run this is. With Helm, `runName` is the name of the job |
 | `blockers` | Why it is not ready, in short |
 | `farTooSlow` | Checks whose speed is far outside the recommendation. The field team at Materialize should review them before the install |

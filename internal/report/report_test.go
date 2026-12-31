@@ -1,6 +1,7 @@
 package report
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 	"testing"
@@ -72,6 +73,32 @@ func TestSuggestedLimitsCoverTheResult(t *testing.T) {
 			if better := config.Measures[id][name]; better == config.LowerIsBetter && lim < v || better == config.HigherIsBetter && lim > v || lim < v*0.98 || lim > v*1.02 {
 				t.Errorf("%s: %v becomes %s", name, v, s)
 			}
+		}
+	}
+}
+
+// Every form of the report says that the checker is in beta, also before the
+// run is over.
+func TestReportSaysBeta(t *testing.T) {
+	c, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, started := &Report{}, &Report{}
+	Finish(done, c, nil)
+	started.Start()
+	for name, r := range map[string]*Report{"finished": done, "in progress": started} {
+		var text, html bytes.Buffer
+		r.Text(&text)
+		if err := r.HTML(&html); err != nil {
+			t.Fatal(err)
+		}
+		j, err := r.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(text.String(), BetaNotice) || !strings.Contains(html.String(), BetaNotice) || !strings.Contains(string(j), `"stage": "beta"`) {
+			t.Errorf("%s: a report does not say it is a beta", name)
 		}
 	}
 }

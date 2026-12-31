@@ -1,0 +1,81 @@
+name: Release
+# See release/README.md.
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  check:
+    # Nothing goes out before the source is public.
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: The tag is on main and matches the chart
+        id: version
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          version=$(release/check-version.sh "${GITHUB_REF_NAME#v}")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: go test ./...
+      - name: The third-party licenses are up to date
+        run: release/third-party-licenses.sh | diff THIRD_PARTY_LICENSES -
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write # to create the GitHub release
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      IMAGE: docker.io/materialize/mz-preflight
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Package the chart
+        run: release/package-chart.sh dist
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: docker login --username "$DOCKERHUB_USERNAME" --password-stdin <<< "$DOCKERHUB_TOKEN"
+      - name: Push the image
+        run: |
+          if out=$(docker buildx imagetools inspect "$IMAGE:$VERSION" 2>&1); then
+            echo "$IMAGE:$VERSION exists already. Raise the version instead." >&2
+            exit 1
+          elif ! grep -qi 'not found' <<< "$out"; then
+            echo "$out" >&2 # could not tell, so do not risk replacing it
+            exit 1
+          fi
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION="$VERSION" --provenance=mode=max --sbom=true \
+            --tag "$IMAGE:$VERSION" --push .
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=()
+          case $VERSION in *-*) pre=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/*.tgz --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$VERSION" --generate-notes "${pre[@]}"
+      - if: always()
+        run: docker logout

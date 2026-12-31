@@ -1,4 +1,4 @@
-# Materialize install preflight
+# Materialize install preflight (beta)
 
 Checks that an environment is ready for a self-managed Materialize install,
 before you install anything. It covers Kubernetes, the nodes, swap, the metadata
@@ -9,9 +9,11 @@ You get a rating for each component and one overall answer: **READY** or
 **NOT READY**. Anything that could not be tested is reported as *not checked*,
 never as a pass.
 
-> Version 0.1. The speed limits are recommendations, and they have not yet been
-> compared with measurements from a range of on-prem sites. You can change every
-> one of them in the configuration.
+> **This checker is in beta.** Its checks and limits may still change. The speed
+> limits are recommendations, and they have not yet been compared with measurements
+> from a range of on-prem sites. Go over the result with your contact at Materialize
+> before you install, and tell them if a result looks wrong. You can change
+> every limit in the configuration.
 
 ## What you need
 
@@ -29,16 +31,16 @@ the load tests will slow other users down.
 
 ## Run it with Helm
 
-**1. Build the image and put it in a registry your cluster can reach.**
+**1. Add Materialize's Helm repository.** The chart uses the image
+`materialize/mz-preflight` from Docker Hub.
 
 ```bash
-docker buildx build --platform linux/amd64 --build-arg VERSION=0.1.0 \
-  -t registry.example.com/materialize/mz-preflight:0.1.0 --push .
+helm repo add materialize https://materializeinc.github.io/materialize
+helm repo update materialize
 ```
 
-Name the platform of the cluster's nodes, not of your own machine. An image
-built on a Mac without it does not start on amd64 nodes. For a cluster that has
-both, use `--platform linux/amd64,linux/arm64`.
+Helm hides beta versions, so the commands below name the version. If your cluster
+cannot pull from Docker Hub, see [Sites without internet access](#sites-without-internet-access).
 
 **2. Create a namespace for the checker and put the credentials in a Secret
 there.** The credentials do not pass through Helm.
@@ -80,9 +82,14 @@ Materialize:
 In the URLs, encode special characters in passwords and keys: `/` is `%2F`,
 `+` is `%2B` and `@` is `%40`.
 
-**3. Describe the install.** Copy [`examples/values.yaml`](examples/values.yaml)
-to `my-values.yaml` and fill it in. Set `image` to match the image
-from step 1. The rest has two parts:
+**3. Describe the install.** Get a file to fill in. It is the same as
+[`examples/values.yaml`](examples/values.yaml):
+
+```bash
+docker run --rm materialize/mz-preflight:0.1.0-beta.1 example > my-values.yaml
+```
+
+Leave `image` as it is unless you use your own registry. The rest has two parts:
 
 - `inputs`: the values the install will need, such as the Materialize version
   and the registry
@@ -92,7 +99,7 @@ from step 1. The rest has two parts:
 **4. Run it.**
 
 ```bash
-helm install preflight ./chart/mz-preflight \
+helm install preflight materialize/mz-preflight --version 0.1.0-beta.1 \
   --namespace mz-preflight -f my-values.yaml
 
 kubectl -n mz-preflight wait --for=jsonpath='{.status.ready}'=1 job/preflight-1 --timeout=5m
@@ -107,8 +114,13 @@ kubectl -n mz-preflight get configmap preflight-report \
   -o jsonpath='{.data.report\.html}' > report.html
 ```
 
-After you fix something, run it again with
-`helm upgrade preflight ./chart/mz-preflight --namespace mz-preflight -f my-values.yaml`.
+After you fix something, run it again:
+
+```bash
+helm upgrade preflight materialize/mz-preflight --version 0.1.0-beta.1 \
+  --namespace mz-preflight -f my-values.yaml
+```
+
 Each run gets its own job: `preflight-2`, `preflight-3` and so on.
 
 The report says IN PROGRESS until the run is over, and names the job it belongs
@@ -128,8 +140,9 @@ spec:
   timeout: 10m
   chart:
     spec:
-      chart: ./chart/mz-preflight
-      sourceRef: {kind: GitRepository, name: self-managed-preflight}
+      chart: mz-preflight
+      version: 0.1.0-beta.1
+      sourceRef: {kind: HelmRepository, name: materialize}  # https://materializeinc.github.io/materialize
   install: {disableWaitForJobs: true}
   upgrade: {disableWaitForJobs: true}
   values:
@@ -162,10 +175,10 @@ docker run --rm \
   -v "$PWD/my-values.yaml:/config.yaml:ro" \
   -v "$HOME/.kube/config:/kubeconfig:ro" \
   -v "$PWD/report:/report" \
-  registry.example.com/materialize/mz-preflight:0.1.0 run \
+  materialize/mz-preflight:0.1.0-beta.1 run \
     --config /config.yaml --secrets-dir /secrets --kubeconfig /kubeconfig \
     --namespace mz-preflight \
-    --image registry.example.com/materialize/mz-preflight:0.1.0 \
+    --image materialize/mz-preflight:0.1.0-beta.1 \
     --output-dir /report
 ```
 
@@ -241,7 +254,7 @@ Every threshold and policy is configuration, so you never need a new image. To
 see them all, with their defaults:
 
 ```bash
-docker run --rm registry.example.com/materialize/mz-preflight:0.1.0 defaults
+docker run --rm materialize/mz-preflight:0.1.0-beta.1 defaults
 ```
 
 Include only what you change:
@@ -322,7 +335,7 @@ warn, but it cannot fully pass.
 
 ```bash
 docker run --rm -v "$PWD/my-values.yaml:/c.yaml:ro" \
-  registry.example.com/materialize/mz-preflight:0.1.0 check-config /c.yaml
+  materialize/mz-preflight:0.1.0-beta.1 check-config /c.yaml
 ```
 
 This tests nothing. It finds typos, and lists the inputs and answers that are
@@ -344,7 +357,25 @@ config:
     imagePullSecrets: [my-pull-secret]   # for the Materialize images
 ```
 
-To build the image there, run `go mod vendor` first on a connected machine, and
+To copy the image, for example with
+[crane](https://github.com/google/go-containerregistry/tree/main/cmd/crane), and to
+fetch the chart as a file that `helm install` accepts:
+
+```bash
+crane copy materialize/mz-preflight:0.1.0-beta.1 \
+  registry.example.com/materialize/mz-preflight:0.1.0-beta.1
+helm pull materialize/mz-preflight --version 0.1.0-beta.1
+```
+
+You can also build the image yourself. Name the platform of the cluster's nodes,
+not of your own machine:
+
+```bash
+docker buildx build --platform linux/amd64 --build-arg VERSION=0.1.0-beta.1 \
+  -t registry.example.com/materialize/mz-preflight:0.1.0-beta.1 --push .
+```
+
+To build it without internet access, run `go mod vendor` first on a connected machine, and
 pass `--build-arg BUILD_IMAGE=...` and `--build-arg BASE_IMAGE=...` to use
 mirrored base images.
 
@@ -384,7 +415,7 @@ with:
 
 ```bash
 docker run --rm -v "$PWD/secrets:/secrets:ro" \
-  registry.example.com/materialize/mz-preflight:0.1.0 cleanup --secrets-dir /secrets
+  materialize/mz-preflight:0.1.0-beta.1 cleanup --secrets-dir /secrets
 kubectl -n mz-preflight delete pods,secrets -l preflight.materialize.com/run
 kubectl -n mz-preflight delete secret mz-preflight-test-cert --ignore-not-found
 # With cert-manager:
@@ -422,9 +453,19 @@ go test ./...
 helm lint chart/mz-preflight
 ```
 
+After you change a dependency, run
+`release/third-party-licenses.sh > THIRD_PARTY_LICENSES`. How to release is in
+[`release/README.md`](release/README.md).
+
 The database test needs a PostgreSQL server without anything of value on it. It is
 skipped unless `PREFLIGHT_TEST_POSTGRES` holds an administrator's URL. CI runs it.
 
 Measuring (`internal/probe`, `internal/cluster`) is separate from rating
 (`internal/evaluate`), so every rule can be tested without a cluster. The
 defaults are in `internal/config/defaults.yaml`.
+
+## License
+
+[Apache License 2.0](LICENSE). This covers the checker only. Materialize itself has
+its own license. The licenses of the libraries in the image are in
+[`THIRD_PARTY_LICENSES`](THIRD_PARTY_LICENSES).

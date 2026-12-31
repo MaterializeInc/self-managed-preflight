@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Materialize preflight: {{.Verdict}}</title>
+<title>Materialize preflight ({{.Stage}}): {{.Verdict}}</title>
 <style>
 :root{--bg:#fff;--fg:#1b1b22;--dim:#5d5d6b;--line:#dedee6;--soft:#f6f6f9;--pass:#17683a;--warn:#8a5300;--fail:#b01e2e;--nc:#4a4a8f}
 @media (prefers-color-scheme:dark){:root{--bg:#15151b;--fg:#ececf1;--dim:#a3a3b2;--line:#33333f;--soft:#1e1e26;--pass:#6fd397;--warn:#f0b45b;--fail:#ff8b95;--nc:#aeaef5}}
@@ -9,14 +9,17 @@ h1{font-size:30px;margin:0 0 4px}h2{font-size:19px;margin:36px 0 8px}p{margin:4p
 .verdict{border:2px solid;border-radius:8px;padding:18px 22px;margin:18px 0}.verdict ul{margin:8px 0 0;padding-left:20px}
 .ready{color:var(--pass)}.not-ready{color:var(--fail)}.in-progress{color:var(--nc)}.verdict ul,.verdict p{color:var(--fg)}
 .verdict .review{border-left:4px solid var(--warn);padding-left:12px;margin:12px 0;font-weight:600}
+.stage{font-size:14px;font-weight:600;text-transform:uppercase;vertical-align:middle;border:1px solid;border-radius:4px;padding:2px 8px;color:var(--warn)}
+.beta{border-left:4px solid var(--warn);background:var(--soft);padding:8px 12px;margin:12px 0}
 .scroll{overflow-x:auto}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:9px 10px;border-bottom:1px solid var(--line)}
 th{font-size:13px;color:var(--dim);font-weight:600}td.s{white-space:nowrap;font-weight:700;font-size:13px}td.id{white-space:nowrap;color:var(--dim)}
 .pass{color:var(--pass)}.warn,.pass-with-warnings{color:var(--warn)}.fail,.missing{color:var(--fail)}.not-checked,.incomplete{color:var(--nc)}.not-applicable{color:var(--dim)}
 .more{font-size:14px;color:var(--dim)}.more b{color:var(--fg);font-weight:600}td{overflow-wrap:anywhere}
 @media print{body{max-width:none}tr{break-inside:avoid}}
 </style></head><body>
-<h1>Materialize install preflight</h1>
+<h1>Materialize install preflight <span class="stage">{{.Stage}}</span></h1>
 <p class="dim">{{.Mode}} rules · run {{.RunID}}{{with .RunName}} ({{.}}){{end}} · {{time .Started}}{{if not .Finished.IsZero}} to {{time .Finished}}{{end}} · checker {{.Version}}</p>
+<p class="beta">{{notice}}</p>
 <div class="verdict {{slug .Verdict}}"><h1>{{.Verdict}}</h1>
 {{if .Ready}}<p>Every required check passed, every required input is present, and every warning has been accepted.</p>
 {{else}}<ul>{{range .Blockers}}<li>{{.}}</li>{{end}}</ul>{{end}}{{with .Review}}<p class="review">{{.}}</p>{{end}}{{with .Caveat}}<p class="more">{{.}}</p>{{end}}</div>
