@@ -67,10 +67,20 @@ type Component struct {
 // meaning. New fields do not change it.
 const SchemaVersion = 1
 
+// Stage tells readers how settled the checker itself is. It does not depend on
+// the version, so that an image people build themselves says it too. When the
+// beta ends, remove it here, in the chart (Chart.yaml, NOTES.txt), in the
+// Dockerfile, and in README.md, AGENTS.md and release/.
+const (
+	Stage      = "beta"
+	BetaNotice = "This checker is in beta. Its checks and limits may still change. Go over the result with your contact at Materialize before you install."
+)
+
 type Report struct {
 	Schema       int             `json:"schemaVersion"`
 	Tool         string          `json:"tool"`
 	Version      string          `json:"version"`
+	Stage        string          `json:"stage"` // beta, until the checks and limits have settled
 	RunID        string          `json:"runId"`
 	RunName      string          `json:"runName,omitempty"` // the Kubernetes job, when there is one
 	Mode         string          `json:"mode"`
@@ -128,7 +138,7 @@ func plural(n int, one, many string) string {
 
 // Finish applies policy to raw results, groups them and reaches the verdict.
 func Finish(r *Report, c *config.Config, raw []Result) {
-	r.Schema = SchemaVersion
+	r.Schema, r.Stage = SchemaVersion, Stage
 	accepted := map[string][]config.AcceptedWarning{}
 	for _, a := range c.Verdict.AcceptedWarnings {
 		accepted[a.Check] = append(accepted[a.Check], a)

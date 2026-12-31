@@ -19,7 +19,7 @@ func (r *Report) JSON() ([]byte, error) { return json.MarshalIndent(r, "", "  ")
 // Text writes the report for a terminal or a job log.
 func (r *Report) Text(w io.Writer) {
 	line := strings.Repeat("=", 78)
-	fmt.Fprintf(w, "\n%s\nMaterialize preflight: %s   (%s rules, run %s)\n%s\n", line, r.Verdict, r.Mode, r.RunID, line)
+	fmt.Fprintf(w, "\n%s\nMaterialize preflight (%s): %s   (%s rules, run %s)\n%s\n%s\n\n", line, Stage, r.Verdict, r.Mode, r.RunID, line, BetaNotice)
 	for _, b := range r.Blockers {
 		fmt.Fprintf(w, "  - %s\n", b)
 	}
@@ -89,10 +89,11 @@ func (c Component) Summary() string {
 var htmlSrc string
 
 var htmlTmpl = template.Must(template.New("r").Funcs(template.FuncMap{
-	"label": func(s Status) string { return labels[s] },
-	"time":  func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
-	"slug":  func(s string) string { return strings.ToLower(strings.ReplaceAll(s, " ", "-")) },
-	"open":  func(s Status) bool { return s != Pass && s != NotApplicable },
+	"notice": func() string { return BetaNotice },
+	"label":  func(s Status) string { return labels[s] },
+	"time":   func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 UTC") },
+	"slug":   func(s string) string { return strings.ToLower(strings.ReplaceAll(s, " ", "-")) },
+	"open":   func(s Status) bool { return s != Pass && s != NotApplicable },
 }).Parse(htmlSrc))
 
 // HTML writes a single self-contained page with no external resources.

@@ -1,3 +1,6 @@
+BETA: this checker is in beta. Its checks and limits may still change. Go over
+the result with your contact at Materialize before you install.
+
 The preflight run has started. With default settings it takes about 40 minutes.
 The first line of the log says how long this one should take.
 

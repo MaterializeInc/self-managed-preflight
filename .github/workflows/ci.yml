@@ -36,6 +36,10 @@ jobs:
           PREFLIGHT_TEST_POSTGRES: postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable
       - name: The example settings are valid
         run: go run ./cmd/preflight check-config examples/values.yaml
+      - name: The third-party licenses are up to date
+        run: release/third-party-licenses.sh | diff THIRD_PARTY_LICENSES -
+      - name: The workflows are safe
+        run: pipx run zizmor==1.34.0 --offline .github
   chart-and-image:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -43,7 +47,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: helm lint chart/mz-preflight
+      - name: Package the chart and add it to a copy of the Helm repository
+        run: |
+          release/package-chart.sh dist
+          git clone --quiet --depth 1 --branch gh-pages https://github.com/MaterializeInc/materialize.git helm-repo
+          git config --global user.name CI
+          git config --global user.email ci@example.com
+          release/add-chart.sh dist/*.tgz helm-repo # commits there, never pushes
       - name: Render the chart
         run: |
           helm template preflight chart/mz-preflight -n mz-preflight -f examples/values.yaml >/dev/null

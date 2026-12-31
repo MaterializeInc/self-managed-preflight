@@ -1,4 +1,4 @@
-// Package preflight holds the guide that ships inside the image.
+// Package preflight holds the texts that ship inside the image.
 package preflight
 
 import _ "embed"
@@ -7,3 +7,8 @@ import _ "embed"
 //
 //go:embed AGENTS.md
 var Guide string
+
+// Example is a values file to fill in, for people who have only the image.
+//
+//go:embed examples/values.yaml
+var Example string

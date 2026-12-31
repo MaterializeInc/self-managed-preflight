@@ -11,7 +11,14 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /preflight ./cmd/preflight
 
 FROM ${BASE_IMAGE}
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="mz-preflight" \
+      org.opencontainers.image.description="(Beta) Checks that an environment is ready for a self-managed Materialize install" \
+      org.opencontainers.image.source="https://github.com/MaterializeInc/self-managed-preflight" \
+      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.version="${VERSION}"
 COPY --from=build /preflight /preflight
+COPY LICENSE NOTICE THIRD_PARTY_LICENSES /licenses/
 USER 65532:65532
 ENTRYPOINT ["/preflight"]
 CMD ["help"]
