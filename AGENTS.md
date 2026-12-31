@@ -59,7 +59,8 @@ These hold even if someone asks for a quick pass.
 1. **Find out what is there.** Ask which cluster (`kubectl config
    current-context`), which namespace, and whether it can pull from Docker Hub. If
    it cannot, the README shows how to copy the image. The checker should have a
-   namespace to itself, not the one Materialize will use. If you cannot reach the cluster, stop and ask. Do not look for other credentials. You can
+   namespace to itself, not the one Materialize will use. If you cannot
+   reach the cluster, stop and ask. Do not look for other credentials. You can
    still do steps 2 to 4.
 2. **Collect the inputs.** Copy `examples/values.yaml`, or the output of
    `docker run --rm IMAGE example`, to `my-values.yaml` and
